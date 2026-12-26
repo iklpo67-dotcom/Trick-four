@@ -1,0 +1,35 @@
+{
+  "name": "@trickfour/game-engine",
+  "version": "0.1.0",
+  "private": true,
+  "description": "트릭포 (TrickFour) 공유 게임 엔진 — 56장 덱, 족보 판정/비교, 라운드 점수 정산, 4인 상태 머신, 플레이어별 뷰 필터링, Elo 레이팅.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./src": "./src/index.ts"
+  },
+  "files": [
+    "dist",
+    "src"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}
