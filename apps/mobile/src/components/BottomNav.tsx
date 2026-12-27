@@ -4,11 +4,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { appController } from '../state/appController';
 import { colors, font, radius, spacing } from '../theme';
 
-type NavKey = 'home' | 'ranking' | 'settings';
+type NavKey = 'home' | 'ranking' | 'clan' | 'settings';
 
 const ITEMS: readonly { key: NavKey; label: string; icon: string }[] = [
   { key: 'home', label: '홈', icon: '🏠' },
-  { key: 'ranking', label: '랭킹 · 전적', icon: '🏆' },
+  { key: 'ranking', label: '랭킹', icon: '🏆' },
+  { key: 'clan', label: '클랜', icon: '🛡️' },
   { key: 'settings', label: '설정', icon: '⚙️' },
 ];
 
@@ -28,7 +29,9 @@ export function BottomNav({ active }: { active: NavKey }) {
             style={({ pressed }) => [styles.item, selected && styles.itemActive, pressed && { opacity: 0.75 }]}
           >
             <Text style={styles.icon}>{item.icon}</Text>
-            <Text style={[styles.label, selected && styles.labelActive]}>{item.label}</Text>
+            <Text numberOfLines={1} style={[styles.label, selected && styles.labelActive]}>
+              {item.label}
+            </Text>
           </Pressable>
         );
       })}
@@ -48,6 +51,7 @@ const styles = StyleSheet.create({
   },
   item: {
     flex: 1,
+    minWidth: 0,
     minHeight: 48,
     alignItems: 'center',
     justifyContent: 'center',
@@ -65,6 +69,7 @@ const styles = StyleSheet.create({
     fontSize: font.xxs + 1,
     fontWeight: '700',
     marginTop: 1,
+    textAlign: 'center',
   },
   labelActive: {
     color: colors.goldSoft,

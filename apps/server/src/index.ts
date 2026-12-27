@@ -23,6 +23,10 @@ export * from './rooms/TableRoom.js';
 export * from './rooms/RoomManager.js';
 export * from './matchmaking/types.js';
 export * from './matchmaking/MatchmakingQueue.js';
+export * from './clans/types.js';
+export * from './clans/store.js';
+export * from './clans/service.js';
+export * from './clans/http.js';
 
 async function main(): Promise<void> {
   const config = loadConfig();

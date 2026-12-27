@@ -12,3 +12,4 @@ export * from './view.js';
 export * from './rating.js';
 export * from './legal.js';
 export * from './bot.js';
+export * from './clanLeague.js';

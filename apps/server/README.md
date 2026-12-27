@@ -67,6 +67,8 @@ apps/server/
 ├── fly.toml                    # 4단계: Fly.io 배포 예시
 ├── sql/001_init.sql            # profiles·matches·match_players·ratings·rating_events, RLS, finalize_match, delete_account
 ├── sql/002_leaderboard_and_account.sql  # 4단계: get_leaderboard RPC(닉네임), 인덱스, RLS 검증 주석
+├── sql/003_clans_and_leagues.sql        # 5단계: 클랜·내전 리그 9개 테이블·제약·RLS·계정 삭제 처리 안내
+├── src/clans/                           # 5단계: ClanService·ClanStore(InMemory/JsonFile)·REST 라우터(/clans, /leagues)
 ├── src/
 │   ├── index.ts                # 공개 API + CLI 진입점 (node dist/index.js, 기동 시 ready())
 │   ├── server.ts               # HTTP(/health, /auth/guest, /leaderboard, DELETE /account) + WebSocket 게이트웨이 + 하트비트

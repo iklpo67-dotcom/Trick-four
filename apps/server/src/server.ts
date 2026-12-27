@@ -25,10 +25,16 @@ import {
   type ClientMessage,
   type ServerMessage,
 } from './protocol.js';
+import { handleClanHttp } from './clans/http.js';
+import { ClanService } from './clans/service.js';
+import { InMemoryClanStore, JsonFileClanStore } from './clans/store.js';
+import type { ClanStore } from './clans/types.js';
 
 export interface TrickFourServerOptions {
   config?: Partial<ServerConfig>;
   store?: MatchStore;
+  /** 5단계: 클랜·내전 리그 저장소 (미지정 시 CLAN_STORE_PATH 있으면 JSON, 없으면 인메모리) */
+  clanStore?: ClanStore;
   sessionSecret?: string;
   rng?: () => number;
   clock?: () => number;
@@ -39,6 +45,8 @@ export interface TrickFourServerOptions {
 export interface TrickFourServer {
   readonly config: ServerConfig;
   readonly store: MatchStore;
+  readonly clanStore: ClanStore;
+  readonly clans: ClanService;
   readonly sessions: SessionService;
   readonly rooms: RoomManager;
   readonly queue: MatchmakingQueue;
@@ -132,6 +140,15 @@ export function createTrickFourServer(options: TrickFourServerOptions = {}): Tri
       : config.matchStorePath
         ? new JsonFileMatchStore(config.matchStorePath)
         : new InMemoryMatchStore());
+  const clanStore: ClanStore =
+    options.clanStore ??
+    (config.clanStorePath ? new JsonFileClanStore(config.clanStorePath) : new InMemoryClanStore());
+  const clans = new ClanService({
+    store: clanStore,
+    now: clock,
+    mmrOf: (userId) => store.getRating(userId).mmr,
+    logger: log,
+  });
   const sessions = new SessionService({
     sessionSecret: options.sessionSecret ?? config.sessionSecret,
     supabaseJwtSecret: config.supabaseJwtSecret,
@@ -194,7 +211,7 @@ export function createTrickFourServer(options: TrickFourServerOptions = {}): Tri
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
         'access-control-allow-origin': '*',
-        'access-control-allow-methods': 'GET,POST,DELETE,OPTIONS',
+        'access-control-allow-methods': 'GET,POST,PATCH,DELETE,OPTIONS',
         'access-control-allow-headers': 'content-type,authorization',
       });
       res.end();
@@ -213,6 +230,7 @@ export function createTrickFourServer(options: TrickFourServerOptions = {}): Tri
         connections: connections.size,
         auth: { guests: config.allowGuests, supabaseJwt: config.supabaseJwtSecret !== null },
         store: { kind: store.kind ?? 'custom', matches: store.listMatches().length },
+        clanStore: { kind: clanStore.kind ?? 'custom', ...clans.stats() },
       });
       return;
     }
@@ -314,8 +332,30 @@ export function createTrickFourServer(options: TrickFourServerOptions = {}): Tri
         service: '@trickfour/server',
         protocolVersion: PROTOCOL_VERSION,
         rulesetVersion: RULESET_VERSION,
-        endpoints: ['/health', 'POST /auth/guest', '/leaderboard', 'DELETE /account', 'WS /ws?token='],
+        endpoints: [
+          '/health',
+          'POST /auth/guest',
+          '/leaderboard',
+          'DELETE /account',
+          '/clans',
+          'POST /clans',
+          'POST /clans/join',
+          '/clans/:id',
+          '/clans/:id/leagues',
+          '/leagues/:leagueId',
+          'WS /ws?token=',
+        ],
       });
+      return;
+    }
+    if (
+      await handleClanHttp(
+        { service: clans, authenticate: (token) => sessions.authenticate(token), logger: log },
+        req,
+        res,
+        url,
+      )
+    ) {
       return;
     }
     sendJson(res, 404, { error: 'NOT_FOUND', message: '존재하지 않는 경로입니다.' });
@@ -795,6 +835,11 @@ export function createTrickFourServer(options: TrickFourServerOptions = {}): Tri
     } catch (err) {
       log('error', 'store flush failed on close', err);
     }
+    try {
+      if (clanStore.flush) await clanStore.flush();
+    } catch (err) {
+      log('error', 'clan store flush failed on close', err);
+    }
     await new Promise<void>((resolve) => {
       wss.close(() => resolve());
       httpServer.close(() => resolve());
@@ -811,6 +856,8 @@ export function createTrickFourServer(options: TrickFourServerOptions = {}): Tri
   return {
     config,
     store,
+    clanStore,
+    clans,
     sessions,
     rooms,
     queue,

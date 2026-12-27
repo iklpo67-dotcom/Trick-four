@@ -3,7 +3,7 @@
 > 4명이 2:2 팀을 이뤄 56장 덱으로 **1000점**을 먼저 달성하는 온라인 카드게임 — 지인·커뮤니티 무료 공개, 랜덤 매칭·랭크전 지원.
 
 **트릭포(TrickFour)** 는 Expo(React Native) 모바일 앱 + Node.js 실시간 서버 + Supabase 백엔드로 구성되는 프로젝트입니다.
-이 저장소는 **1단계(설계 문서 + 공유 TypeScript 게임 엔진 + 단위 테스트)**, **2단계(실시간 방·매칭·랭크 서버 + AI 봇 대리 + Supabase SQL 스키마)**, **3단계(Expo 모바일 UI 프로토타입 + 오프라인 AI 연습 모드)**, **4단계(Supabase 실 DB 저장소·계정 삭제 API·배포 구성·브랜딩 에셋·법무/스토어 출시 문서)**, **웹 우선 출시(웹 정적 배포 설정·PWA 매니페스트·모바일 웹 최적화·웹 배포 가이드)** 산출물을 포함합니다.
+이 저장소는 **1단계(설계 문서 + 공유 TypeScript 게임 엔진 + 단위 테스트)**, **2단계(실시간 방·매칭·랭크 서버 + AI 봇 대리 + Supabase SQL 스키마)**, **3단계(Expo 모바일 UI 프로토타입 + 오프라인 AI 연습 모드)**, **4단계(Supabase 실 DB 저장소·계정 삭제 API·배포 구성·브랜딩 에셋·법무/스토어 출시 문서)**, **웹 우선 출시(웹 정적 배포 설정·PWA 매니페스트·모바일 웹 최적화·웹 배포 가이드)**, **5단계(클랜 시스템 + 조장 선정·스네이크 드래프트·기간제 내전 리그)** 산출물을 포함합니다.
 
 > **🌐 웹 우선 출시(Web-first)**: 앱 설치 없이 브라우저에서 바로 플레이 — Vercel에 GitHub 저장소를 연결하면 5~10분 만에 공개 URL이 생기고, 서버 없이도 **혼자 연습(AI 3명)** 이 바로 동작합니다(온라인 멀티플레이·랭크전은 게임 서버 + `EXPO_PUBLIC_SERVER_URL` 연결 후). 단계별 안내는 [`docs/WEB_DEPLOY.md`](docs/WEB_DEPLOY.md).
 
@@ -26,8 +26,9 @@
 - **3단계 완료(UI 프로토타입)**: `@trickfour/mobile` Expo(React Native) 앱 — 홈/로비(게스트 세션·MMR/티어 요약), 매칭 대기(순서·경과·봇 충원 옵션), 친선 방 대기실(6자리 초대 코드·4좌석·봇/준비/시작), 게임 테이블(좌석 배지·트릭 영역·손패/합법 수 힌트·턴 타이머·교환/콜/소원/용 양도·라운드/매치 결과), 랭킹/전적(리더보드), 설정(서버 주소·진동/효과·룰 요약·계정 삭제 안내). 서버 없이 **1인 + AI 3명 오프라인 연습**을 바로 플레이하며, `@trickfour/server` WebSocket에 연결해 친선 방·랜덤 매칭도 동작([`apps/mobile/README.md`](apps/mobile/README.md)).
 - **4단계 완료(배포·출시 준비)**: `SupabaseMatchStore`(REST/RPC `finalize_match`·`get_leaderboard`·`delete_account`, fetch 기반) 자동 선택, `GET /leaderboard` 닉네임 포함, `DELETE /account` 인증 삭제 API, 앱 내 리더보드 닉네임 표시·계정 삭제 서버 연동·약관/개인정보/오픈소스 라이선스 시트, `Dockerfile`·`render.yaml`·`fly.toml`·`docs/DEPLOY.md`, 자체 제작 아이콘/적응형/스플래시/파비콘 + `eas.json`(1.0.0), 개인정보처리방침·이용약관·스토어 메타데이터 문서. 외부 계정 생성·클라우드 배포·스토어 제출은 남겨 두었습니다(6장 체크리스트).
 - **웹 우선 출시(Web-first)**: `vercel.json`·`netlify.toml`·`apps/mobile/public/_redirects` 정적 배포 설정, PWA `manifest.json`·아이콘(192/512/apple-touch)·한국어 `index.html` 템플릿, 배포 도메인에서 서버 미설정 시 “혼자 연습(AI 3명) 바로 가능 + 온라인은 서버 연결 후” 안내, `.github/ci/deploy-web.yml` 웹 빌드 검증 CI 템플릿(`.github/workflows/`에 복사 시 자동 실행), `docs/WEB_DEPLOY.md` 가이드. 4문양 색 대비 강화, 설정·홈 룰 요약(그랜드/스몰 콜·특수패 4종·폭탄·원투) 보강.
-- **테스트 상태**: `npm test` — 엔진 117개 + 서버 72개 + 모바일 105개 = **294개 테스트 전부 통과** (`npm run typecheck` · `npm run build` · `npm run build:web` 포함, Expo 웹 번들·PWA 산출물 검증 완료).
-- **다음 단계(사용자 작업)**: 웹 우선 출시 — Vercel에 저장소 연결 → 공개 URL 생성([`docs/WEB_DEPLOY.md`](docs/WEB_DEPLOY.md)) → 온라인 기능은 Supabase 프로젝트·SQL(001→002) → Fly.io/Render 게임 서버 → `EXPO_PUBLIC_SERVER_URL` 설정([`docs/DEPLOY.md`](docs/DEPLOY.md)) → 스토어 출시는 EAS 빌드·개발자 계정·심사 제출([`docs/STORE_LISTING.md`](docs/STORE_LISTING.md)).
+- **5단계 완료(클랜·드래프트 내전 리그)**: 클랜(생성 · 6자리 초대 코드 · 공개/승인제 가입 · 클랜장/부클랜장/멤버 역할 · 공지 · 초대 코드 복사) + 기간제 내전 리그(`RECRUITING → DRAFTING → ACTIVE → COMPLETED`) — 참가 신청, 조장 지정, **스네이크 드래프트**(2/3/4팀 순서 자동, 차례 조장만 지명·관리자 대리 지명, 전원 배정 시 자동 `ACTIVE` + 라운드 로빈 대진표), 경기 결과 입력·수정, 순위표(승 3·무 1·패 0, 득실차, 상대 전적 타이브레이크), 우승 팀 배지. **팀당 인원 상한 없음 · 팀 수는 2 이상 자유** · 드래프트는 남은 풀 0명까지 전원 배정 · **진행 중 새 클랜원 팀 추가는 `allowMidLeagueJoin` 옵션(기본 false, 리그 만들기/설정에서 토글)**. REST API(`GET/POST /clans`, `POST /clans/join`, `/leagues/:id/...`), `ClanStore`(InMemory/JsonFile), Supabase SQL [`apps/server/sql/003_clans_and_leagues.sql`](apps/server/sql/003_clans_and_leagues.sql), 모바일 **클랜 탭**(`ClanScreen`·`LeagueScreen`), 서버 없이 바로 되는 **클랜·드래프트 체험 모드**(샘플 멤버 8명).
+- **테스트 상태**: `npm test` — 엔진 143개 + 서버 85개 + 모바일 125개 = **353개 테스트 전부 통과** (`npm run typecheck` · `npm run build` · `npm run build:web` 포함, Expo 웹 번들·PWA 산출물 검증 완료).
+- **다음 단계(사용자 작업)**: 웹 우선 출시 — Vercel에 저장소 연결 → 공개 URL 생성([`docs/WEB_DEPLOY.md`](docs/WEB_DEPLOY.md)) → 온라인 기능은 Supabase 프로젝트·SQL(001→002→003) → Fly.io/Render 게임 서버 → `EXPO_PUBLIC_SERVER_URL` 설정([`docs/DEPLOY.md`](docs/DEPLOY.md)) → 스토어 출시는 EAS 빌드·개발자 계정·심사 제출([`docs/STORE_LISTING.md`](docs/STORE_LISTING.md)).
 
 ---
 
@@ -63,14 +64,17 @@
 │       │   ├── legal.ts         # 2단계: 합법 수 열거 getLegalPlays
 │       │   ├── bot.ts           # 2단계: 휴리스틱 봇 chooseBotAction / chooseTimeoutAction
 │       │   ├── rating.ts        # 팀 Elo/MMR, 매칭 허용 폭
+│       │   ├── clanLeague.ts    # 5단계: 클랜 내전 리그 공용 순수 로직 (스네이크 드래프트·라운드 로빈·순위표·상태 머신)
 │       │   ├── rng.ts           # 시드 RNG·셔플
 │       │   └── index.ts         # 공개 API
 │       └── test/                # Vitest 단위 테스트
 └── apps/
-    ├── server/                  # @trickfour/server — 2~4단계 (README·sql/.env.example·Dockerfile·fly.toml)
+    ├── server/                  # @trickfour/server — 2~5단계 (README·sql/.env.example·Dockerfile·fly.toml)
     │   ├── sql/001_init.sql     # 테이블·RLS·finalize_match·delete_account
-    │   └── sql/002_leaderboard_and_account.sql  # 4단계: get_leaderboard RPC·인덱스·RLS 검증
-    └── mobile/                  # @trickfour/mobile — 3~4단계 Expo 앱 + 웹/PWA(public/manifest.json·_redirects·index.html·icons, src/·test/·assets/·eas.json·scripts/README)
+    │   ├── sql/002_leaderboard_and_account.sql  # 4단계: get_leaderboard RPC·인덱스·RLS 검증
+    │   ├── sql/003_clans_and_leagues.sql        # 5단계: 클랜·내전 리그 9개 테이블·제약·RLS·계정 삭제 처리 안내
+    │   └── src/clans/           # 5단계: ClanStore(InMemory/JsonFile)·ClanService·REST 라우터
+    └── mobile/                  # @trickfour/mobile — 3~5단계 Expo 앱 + 웹/PWA(public/manifest.json·_redirects·index.html·icons, src/·test/·assets/·eas.json·scripts/README)
 ```
 
 ---
@@ -84,7 +88,7 @@
 npm install          # 워크스페이스 의존성 설치 (엔진·서버)
 
 npm run typecheck    # tsc --noEmit (game-engine + apps/server + apps/mobile)
-npm test             # Vitest 전체 실행 (엔진 117 + 서버 72 + 모바일 105 = 294 tests)
+npm test             # Vitest 전체 실행 (엔진 143 + 서버 85 + 모바일 125 = 353 tests)
 npm run build        # game-engine 빌드 → apps/server 빌드
 npm run build:web    # 웹 우선 출시: game-engine 빌드 → Expo 웹 export → apps/mobile/dist (정적 배포 산출물)
 npm run dev:server   # 서버 빌드 후 기동 (기본 http://0.0.0.0:2567, /health)
@@ -193,6 +197,7 @@ const viewForSeat0 = getPlayerView(state, 0);
 | **2단계** | 실시간 매칭·랭크 서버 — `ws` WebSocket 룸(친선 초대 코드·랜덤 매칭), Supabase Auth JWT 어댑터, 멱등 Elo 정산, 턴 타이머·재접속·AI 봇 대리·탈주 페널티, 매칭 큐(허용 폭·봇 충원), PostgreSQL 스키마·RLS·계정 삭제 SQL, 실소켓 통합 테스트 | ✅ 완료 ([`apps/server/README.md`](apps/server/README.md)) |
 | **3단계** | Expo 모바일 UI 프로토타입 — 홈/매칭/친선 방/게임 테이블/랭킹/설정, 오프라인 AI 연습, WebSocket 클라이언트, 자체 문양 테마, 자동 검증(모바일 74 테스트·웹 번들) | ✅ 프로토타입 완료 ([`apps/mobile/README.md`](apps/mobile/README.md)) |
 | **4단계** | 배포·실 DB·스토어 준비 — `SupabaseMatchStore`(REST/RPC finalize_match·get_leaderboard·delete_account), `GET /leaderboard` 닉네임, `DELETE /account`, 앱 리더보드 닉네임·계정 삭제 서버 연동·약관/개인정보/라이선스 시트, Dockerfile·render.yaml·fly.toml·DEPLOY.md, 자체 아이콘/스플래시/파비콘·eas.json(1.0.0), 개인정보처리방침·이용약관·스토어 문서 | ✅ 코드·에셋·설정·가이드 완료 (외부 계정·배포·제출은 사용자 작업) |
+| **5단계** | 클랜 시스템 + 조장 선정·스네이크 드래프트·기간제 내전 리그 — 클랜(초대 코드·공개/승인제·역할·공지), 리그 상태 머신·라운드 로빈 대진표·순위표, REST API·ClanStore·SQL(`003_clans_and_leagues.sql`), 모바일 클랜 탭·리그 화면, 서버 없는 체험 모드. 팀당 인원 상한 없음 · 팀 수 2 이상 자유 · 진행 중 새 클랜원 추가는 `allowMidLeagueJoin`(기본 false) | ✅ 완료 |
 | **출시 후(선택)** | 시즌·관전/리플레이·친구·고급 봇·다국어, Supabase Auth(Apple/Google) 앱 연동, 사운드·애니메이션 | 🔜 |
 
 ---

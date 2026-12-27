@@ -20,6 +20,34 @@ import {
 } from '../net/config';
 import type { ClientAction, PublicUser } from '../net/protocol';
 import {
+  addLeagueTeamMember,
+  completeClanLeague,
+  createClan as createClanApi,
+  createClanLeague,
+  decideClanJoinRequest,
+  draftLeaguePick,
+  fetchClanDetail,
+  fetchClanList,
+  fetchLeague,
+  joinClan as joinClanApi,
+  joinLeague as joinLeagueApi,
+  leaveClan as leaveClanApi,
+  leaveLeague as leaveLeagueApi,
+  recordLeagueMatch,
+  setLeagueCaptain,
+  startLeagueDraft,
+  updateClanMember as updateClanMemberApi,
+  updateClanNotice as updateClanNoticeApi,
+  updateLeagueSettings as updateLeagueSettingsApi,
+} from '../net/clanApi';
+import type {
+  ClanDetail,
+  ClanRole,
+  CreateClanRequest,
+  CreateLeagueRequest,
+  LeagueDetail,
+} from '../net/clanProtocol';
+import {
   AccountDeleteError,
   fetchHealth,
   fetchLeaderboard,
@@ -33,10 +61,12 @@ import { isValidInviteCode, newRequestId, normalizeInviteCode } from '../utils/c
 import {
   applyLocalNotice,
   applyServerMessage,
+  createInitialClanState,
   createInitialState,
   dismissNotice as dismissNoticeInState,
   offlineFinalizeFromView,
   type AppState,
+  type ClanUiState,
   type FinalizeState,
   type MatchSeatInfo,
   type MatchState,
@@ -47,6 +77,7 @@ import {
   type TimerState,
 } from './appState';
 import { createStore, type Store } from './createStore';
+import { LocalClanDemo } from './localClanDemo';
 import { OfflineMatch, offlineDeadlineForPhase } from './offlineMatch';
 
 interface StoredSession {
@@ -78,6 +109,8 @@ export class AppController {
   private offlineDecisionPhase: string | null = null;
 
   private requeue: { mode: 'casual' | 'ranked'; allowBotFill: boolean } | null = null;
+  /** 5단계: 서버 없이 동작하는 클랜·드래프트 체험 모드 */
+  private clanDemo: LocalClanDemo | null = null;
 
   constructor() {
     // 웹 배포 도메인에서 EXPO_PUBLIC_SERVER_URL이 없으면 서버 주소를 비워 둔다(오프라인 연습 우선 안내).
@@ -570,6 +603,574 @@ export class AppController {
   }
 
   // -------------------------------------------------------------------------
+  // 5단계: 클랜 · 내전 리그 (서버 REST API ↔ 오프라인 체험 모드)
+  // -------------------------------------------------------------------------
+
+  private clanState(patch: Partial<ClanUiState>): void {
+    this.store.setState((state) => ({ clan: { ...state.clan, ...patch } }));
+  }
+
+  private leagueSummaryFromDetail(league: LeagueDetail) {
+    return {
+      id: league.id,
+      clanId: league.clanId,
+      title: league.title,
+      status: league.status,
+      startDate: league.startDate,
+      endDate: league.endDate,
+      teamCount: league.teamCount,
+      draftMode: league.draftMode,
+      allowMidLeagueJoin: league.allowMidLeagueJoin,
+      participantCount: league.participants.length,
+      teamCountFilled: league.teams.length,
+      completedMatches: league.completedMatches,
+      totalMatches: league.totalMatches,
+      championTeamId: league.championTeamId,
+      championTeamName: league.championTeamName,
+      createdAt: league.createdAt,
+    };
+  }
+
+  /** 리그 상세를 상태에 반영하고, 클랜 상세의 리그 목록 요약도 맞춘다 */
+  private applyLeagueDetail(league: LeagueDetail): void {
+    const current = this.store.getState().clan;
+    let detail = current.detail;
+    if (detail && detail.id === league.clanId) {
+      const summary = this.leagueSummaryFromDetail(league);
+      const exists = detail.leagues.some((entry) => entry.id === league.id);
+      const leagues = exists
+        ? detail.leagues.map((entry) => (entry.id === league.id ? summary : entry))
+        : [summary, ...detail.leagues];
+      detail = { ...detail, leagues };
+    }
+    this.clanState({ league, detail });
+  }
+
+  /** 체험 모드 상태를 로컬 데모 인스턴스에서 다시 만든다 */
+  private syncDemoClan(extra: Partial<ClanUiState> = {}): void {
+    const demo = this.clanDemo;
+    if (!demo) return;
+    const detail = demo.clanDetail();
+    const league = demo.activeLeagueDetail() ?? this.store.getState().clan.league;
+    const summary = {
+      id: detail.id,
+      name: detail.name,
+      tag: detail.tag,
+      description: detail.description,
+      joinPolicy: detail.joinPolicy,
+      memberCount: detail.memberCount,
+      leagueCount: detail.leagues.length,
+      leaderNickname: detail.leaderNickname,
+      createdAt: detail.createdAt,
+    };
+    this.clanState({
+      mode: 'demo',
+      status: 'ready',
+      error: null,
+      list: [summary],
+      myClanId: detail.id,
+      myRole: demo.myRole(),
+      detail,
+      league,
+      ...extra,
+    });
+  }
+
+  private async runClanAction<T>(key: string, action: () => Promise<T>): Promise<T | null> {
+    this.clanState({ busy: key });
+    try {
+      return await action();
+    } catch (error) {
+      this.showNotice(messageOf(error, '요청을 처리하지 못했습니다.'), 'error');
+      return null;
+    } finally {
+      this.clanState({ busy: null });
+    }
+  }
+
+  private async clanServerContext(): Promise<{ serverUrl: string; token: string } | null> {
+    const state = this.store.getState();
+    if (!hasServerUrl(state.settings.serverUrl)) {
+      this.showNotice(
+        '온라인 클랜 기능은 설정 → 서버 주소를 연결한 뒤 이용할 수 있어요. 지금은 “클랜·드래프트 체험 모드”로 바로 체험할 수 있습니다.',
+        'info',
+      );
+      return null;
+    }
+    try {
+      const session = await this.ensureSession();
+      return { serverUrl: state.settings.serverUrl, token: session.token };
+    } catch (error) {
+      this.showNotice(messageOf(error, '서버에 연결할 수 없습니다.'), 'error');
+      return null;
+    }
+  }
+
+  private async refreshClanList(serverUrl: string, token: string): Promise<void> {
+    const list = await fetchClanList(serverUrl, token, { limit: 50 });
+    this.clanState({ list: list.clans, myClanId: list.myClanId, myRole: list.myRole });
+  }
+
+  /** 클랜 탭 진입: 서버 목록/내 클랜 불러오기 (또는 체험 모드 동기화) */
+  async loadClanHub(): Promise<void> {
+    const state = this.store.getState();
+    if (state.clan.mode === 'demo' && this.clanDemo) {
+      this.syncDemoClan();
+      return;
+    }
+    if (!hasServerUrl(state.settings.serverUrl)) {
+      this.clanState({ status: 'ready', error: null, mode: null });
+      return;
+    }
+    this.clanState({ status: 'loading', error: null });
+    try {
+      const { token } = await this.ensureSession();
+      const serverUrl = state.settings.serverUrl;
+      const list = await fetchClanList(serverUrl, token, { limit: 50 });
+      let detail: ClanDetail | null = null;
+      if (list.myClanId) detail = await fetchClanDetail(serverUrl, token, list.myClanId);
+      this.clanState({
+        status: 'ready',
+        error: null,
+        list: list.clans,
+        myClanId: list.myClanId,
+        myRole: list.myRole,
+        detail,
+      });
+    } catch (error) {
+      this.clanState({ status: 'error', error: messageOf(error, '클랜 정보를 불러오지 못했습니다.') });
+    }
+  }
+
+  /** 서버 없이 바로 체험: 샘플 멤버 8명 + 기본 3팀 리그 */
+  startClanDemo(): void {
+    this.clanDemo = new LocalClanDemo();
+    this.clanDemo.startDefaultLeague();
+    this.store.setState({ route: 'clan' });
+    this.syncDemoClan({ league: null });
+    this.showNotice('클랜·드래프트 체험 모드 시작 — 샘플 멤버 8명', 'success');
+  }
+
+  resetClanDemo(): void {
+    this.clanDemo = new LocalClanDemo();
+    this.clanDemo.startDefaultLeague();
+    this.store.setState({ route: 'clan' });
+    this.syncDemoClan({ league: null });
+    this.showNotice('체험 모드를 처음 상태로 되돌렸습니다.', 'info');
+  }
+
+  exitClanDemo(): void {
+    this.clanDemo = null;
+    this.clanState({ ...createInitialClanState() });
+    const state = this.store.getState();
+    if (state.route === 'league' || state.route === 'clan') this.store.setState({ route: 'clan' });
+    void this.loadClanHub();
+  }
+
+  async createClan(input: CreateClanRequest): Promise<boolean> {
+    if (this.store.getState().clan.mode === 'demo') {
+      this.showNotice('체험 모드에서는 샘플 클랜을 그대로 사용합니다.', 'info');
+      return false;
+    }
+    const ctx = await this.clanServerContext();
+    if (!ctx) return false;
+    const result = await this.runClanAction('createClan', async () => {
+      const detail = await createClanApi(ctx.serverUrl, ctx.token, input);
+      this.clanState({ detail, myClanId: detail.id, myRole: detail.myRole, status: 'ready', error: null });
+      await this.refreshClanList(ctx.serverUrl, ctx.token);
+      this.showNotice(`클랜 '${detail.name}'을(를) 만들었습니다.`, 'success');
+      return true;
+    });
+    return result === true;
+  }
+
+  async joinClanWithCode(rawCode: string): Promise<boolean> {
+    const code = normalizeInviteCode(rawCode);
+    if (!isValidInviteCode(code)) {
+      this.showNotice('클랜 초대 코드는 영문 대문자/숫자 6자리입니다.', 'error');
+      return false;
+    }
+    if (this.store.getState().clan.mode === 'demo') {
+      this.showNotice('체험 모드에서는 이미 샘플 클랜에 가입되어 있습니다.', 'info');
+      return false;
+    }
+    const ctx = await this.clanServerContext();
+    if (!ctx) return false;
+    const result = await this.runClanAction('joinClan', async () => {
+      const response = await joinClanApi(ctx.serverUrl, ctx.token, { inviteCode: code });
+      this.clanState({ detail: response.clan, myClanId: response.clan.id, myRole: response.clan.myRole });
+      await this.refreshClanList(ctx.serverUrl, ctx.token);
+      this.showNotice(`'${response.clan.name}' 클랜에 가입했습니다.`, 'success');
+      return true;
+    });
+    return result === true;
+  }
+
+  /** 목록에서 클랜 가입 신청 (공개면 바로 가입, 승인제면 신청) */
+  async applyToClan(clanId: string): Promise<boolean> {
+    if (this.store.getState().clan.mode === 'demo') {
+      this.showNotice('체험 모드에서는 이미 샘플 클랜에 가입되어 있습니다.', 'info');
+      return false;
+    }
+    const ctx = await this.clanServerContext();
+    if (!ctx) return false;
+    const result = await this.runClanAction('joinClan', async () => {
+      const response = await joinClanApi(ctx.serverUrl, ctx.token, { clanId });
+      if (response.joined) {
+        this.clanState({ detail: response.clan, myClanId: response.clan.id, myRole: response.clan.myRole });
+        this.showNotice(`'${response.clan.name}' 클랜에 가입했습니다.`, 'success');
+      } else {
+        this.showNotice('가입 신청을 보냈습니다. 클랜장/부클랜장의 승인을 기다려 주세요.', 'info');
+      }
+      await this.refreshClanList(ctx.serverUrl, ctx.token);
+      return true;
+    });
+    return result === true;
+  }
+
+  async leaveClan(): Promise<void> {
+    if (this.store.getState().clan.mode === 'demo') {
+      this.showNotice('체험 모드에서는 탈퇴 대신 “체험 종료”를 눌러 주세요.', 'info');
+      return;
+    }
+    const clanId = this.store.getState().clan.detail?.id;
+    if (!clanId) return;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return;
+    await this.runClanAction('leaveClan', async () => {
+      const result = await leaveClanApi(ctx.serverUrl, ctx.token, clanId);
+      this.clanState({ detail: null, myClanId: null, myRole: null, league: null });
+      await this.refreshClanList(ctx.serverUrl, ctx.token);
+      this.showNotice(result.dissolved ? '클랜을 해산했습니다.' : '클랜에서 탈퇴했습니다.', 'success');
+    });
+  }
+
+  async updateClanNotice(notice: string): Promise<void> {
+    if (this.store.getState().clan.mode === 'demo' && this.clanDemo) {
+      this.clanDemo.updateNotice(notice);
+      this.syncDemoClan();
+      this.showNotice('클랜 공지를 수정했습니다.', 'success');
+      return;
+    }
+    const clanId = this.store.getState().clan.detail?.id;
+    if (!clanId) return;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return;
+    await this.runClanAction('notice', async () => {
+      const detail = await updateClanNoticeApi(ctx.serverUrl, ctx.token, clanId, notice);
+      this.clanState({ detail });
+      this.showNotice('클랜 공지를 수정했습니다.', 'success');
+    });
+  }
+
+  async decideJoinRequest(requestId: string, action: 'approve' | 'reject'): Promise<void> {
+    if (this.store.getState().clan.mode === 'demo' && this.clanDemo) {
+      try {
+        if (action === 'approve') this.clanDemo.approveRequest(requestId);
+        else this.clanDemo.rejectRequest(requestId);
+        this.syncDemoClan();
+        this.showNotice(action === 'approve' ? '가입 신청을 승인했습니다.' : '가입 신청을 거절했습니다.', 'success');
+      } catch (error) {
+        this.showNotice(messageOf(error, '가입 신청을 처리하지 못했습니다.'), 'error');
+      }
+      return;
+    }
+    const clanId = this.store.getState().clan.detail?.id;
+    if (!clanId) return;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return;
+    await this.runClanAction(`request:${requestId}`, async () => {
+      const detail = await decideClanJoinRequest(ctx.serverUrl, ctx.token, clanId, requestId, action);
+      this.clanState({ detail });
+      this.showNotice(action === 'approve' ? '가입 신청을 승인했습니다.' : '가입 신청을 거절했습니다.', 'success');
+    });
+  }
+
+  async updateClanMember(userId: string, patch: { role?: ClanRole; kick?: boolean }): Promise<void> {
+    if (this.store.getState().clan.mode === 'demo') {
+      this.showNotice('체험 모드에서는 클랜원 관리 기능을 지원하지 않습니다.', 'info');
+      return;
+    }
+    const clanId = this.store.getState().clan.detail?.id;
+    if (!clanId) return;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return;
+    await this.runClanAction(`member:${userId}`, async () => {
+      const detail = await updateClanMemberApi(ctx.serverUrl, ctx.token, clanId, userId, patch);
+      this.clanState({ detail, myRole: detail.myRole });
+      const message = patch.kick ? '클랜원을 추방했습니다.' : patch.role === 'leader' ? '클랜장을 위임했습니다.' : '역할을 변경했습니다.';
+      this.showNotice(message, 'success');
+    });
+  }
+
+  async createLeague(input: CreateLeagueRequest): Promise<boolean> {
+    const clanState = this.store.getState().clan;
+    if (clanState.mode === 'demo' && this.clanDemo) {
+      try {
+        const league = this.clanDemo.createLeague(input);
+        this.applyLeagueDetail(league);
+        this.syncDemoClan({ league });
+        this.store.setState({ route: 'league' });
+        this.showNotice('내전 리그를 만들었습니다.', 'success');
+        return true;
+      } catch (error) {
+        this.showNotice(messageOf(error, '리그를 만들지 못했습니다.'), 'error');
+        return false;
+      }
+    }
+    const clanId = clanState.detail?.id ?? clanState.myClanId;
+    if (!clanId) return false;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return false;
+    const result = await this.runClanAction('createLeague', async () => {
+      const league = await createClanLeague(ctx.serverUrl, ctx.token, clanId, input);
+      this.applyLeagueDetail(league);
+      this.store.setState({ route: 'league' });
+      this.showNotice('내전 리그를 만들었습니다.', 'success');
+      return true;
+    });
+    return result === true;
+  }
+
+  async openLeague(leagueId: string): Promise<void> {
+    const clanState = this.store.getState().clan;
+    if (clanState.mode === 'demo' && this.clanDemo) {
+      try {
+        const league = this.clanDemo.openLeague(leagueId);
+        this.syncDemoClan({ league });
+        this.store.setState({ route: 'league' });
+      } catch (error) {
+        this.showNotice(messageOf(error, '리그를 열지 못했습니다.'), 'error');
+      }
+      return;
+    }
+    const ctx = await this.clanServerContext();
+    if (!ctx) return;
+    await this.runClanAction('openLeague', async () => {
+      const league = await fetchLeague(ctx.serverUrl, ctx.token, leagueId);
+      let detail = this.store.getState().clan.detail;
+      if (!detail || detail.id !== league.clanId) {
+        detail = await fetchClanDetail(ctx.serverUrl, ctx.token, league.clanId);
+      }
+      this.clanState({ detail, myRole: detail.myRole, league });
+      this.applyLeagueDetail(league);
+      this.store.setState({ route: 'league' });
+    });
+  }
+
+  /** 리그 상세 새로고침 */
+  async refreshLeague(): Promise<void> {
+    const clanState = this.store.getState().clan;
+    if (clanState.mode === 'demo' && this.clanDemo) {
+      this.syncDemoClan();
+      return;
+    }
+    const leagueId = clanState.league?.id;
+    if (!leagueId) return;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return;
+    await this.runClanAction('refreshLeague', async () => {
+      const league = await fetchLeague(ctx.serverUrl, ctx.token, leagueId);
+      this.applyLeagueDetail(league);
+    });
+  }
+
+  private demoLeagueAction(key: string, action: (demo: LocalClanDemo) => LeagueDetail): void {
+    const demo = this.clanDemo;
+    if (!demo) return;
+    this.clanState({ busy: key });
+    try {
+      const league = action(demo);
+      this.syncDemoClan({ league });
+    } catch (error) {
+      this.showNotice(messageOf(error, '요청을 처리하지 못했습니다.'), 'error');
+    } finally {
+      this.clanState({ busy: null });
+    }
+  }
+
+  async joinLeague(): Promise<void> {
+    const clanState = this.store.getState().clan;
+    if (clanState.mode === 'demo') {
+      this.showNotice('체험 모드에서는 샘플 멤버 전원이 이미 참가 신청되어 있습니다.', 'info');
+      return;
+    }
+    const leagueId = clanState.league?.id;
+    if (!leagueId) return;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return;
+    await this.runClanAction('joinLeague', async () => {
+      const league = await joinLeagueApi(ctx.serverUrl, ctx.token, leagueId);
+      this.applyLeagueDetail(league);
+      this.showNotice('리그에 참가 신청했습니다.', 'success');
+    });
+  }
+
+  async leaveLeague(): Promise<void> {
+    const clanState = this.store.getState().clan;
+    if (clanState.mode === 'demo') {
+      this.showNotice('체험 모드에서는 참가 취소를 지원하지 않습니다.', 'info');
+      return;
+    }
+    const leagueId = clanState.league?.id;
+    if (!leagueId) return;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return;
+    await this.runClanAction('leaveLeague', async () => {
+      const league = await leaveLeagueApi(ctx.serverUrl, ctx.token, leagueId);
+      this.applyLeagueDetail(league);
+      this.showNotice('리그 참가를 취소했습니다.', 'info');
+    });
+  }
+
+  async setLeagueCaptain(userId: string, isCaptain: boolean): Promise<void> {
+    const clanState = this.store.getState().clan;
+    if (clanState.mode === 'demo') {
+      this.demoLeagueAction('captain', (demo) => demo.toggleCaptain(userId));
+      return;
+    }
+    const leagueId = clanState.league?.id;
+    if (!leagueId) return;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return;
+    await this.runClanAction(`captain:${userId}`, async () => {
+      const league = await setLeagueCaptain(ctx.serverUrl, ctx.token, leagueId, { userId, isCaptain });
+      this.applyLeagueDetail(league);
+    });
+  }
+
+  async startLeagueDraft(): Promise<void> {
+    const clanState = this.store.getState().clan;
+    if (clanState.mode === 'demo') {
+      this.demoLeagueAction('startDraft', (demo) => demo.startDraft());
+      return;
+    }
+    const leagueId = clanState.league?.id;
+    if (!leagueId) return;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return;
+    await this.runClanAction('startDraft', async () => {
+      const league = await startLeagueDraft(ctx.serverUrl, ctx.token, leagueId);
+      this.applyLeagueDetail(league);
+      this.showNotice('드래프트를 시작했습니다!', 'success');
+    });
+  }
+
+  async draftLeaguePick(userId: string): Promise<void> {
+    const clanState = this.store.getState().clan;
+    if (clanState.mode === 'demo') {
+      this.demoLeagueAction('pick', (demo) => demo.draftPick(userId));
+      return;
+    }
+    const leagueId = clanState.league?.id;
+    if (!leagueId) return;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return;
+    await this.runClanAction('pick', async () => {
+      const league = await draftLeaguePick(ctx.serverUrl, ctx.token, leagueId, userId);
+      this.applyLeagueDetail(league);
+    });
+  }
+
+  async recordLeagueMatchResult(matchId: string, scoreA: number, scoreB: number): Promise<boolean> {
+    const clanState = this.store.getState().clan;
+    if (clanState.mode === 'demo') {
+      const demo = this.clanDemo;
+      if (!demo) return false;
+      try {
+        const league = demo.recordMatchResult(matchId, scoreA, scoreB);
+        this.syncDemoClan({ league });
+        this.showNotice('경기 결과를 기록했습니다.', 'success');
+        return true;
+      } catch (error) {
+        this.showNotice(messageOf(error, '경기 결과를 기록하지 못했습니다.'), 'error');
+        return false;
+      }
+    }
+    const leagueId = clanState.league?.id;
+    if (!leagueId) return false;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return false;
+    const result = await this.runClanAction(`result:${matchId}`, async () => {
+      const league = await recordLeagueMatch(ctx.serverUrl, ctx.token, leagueId, matchId, scoreA, scoreB);
+      this.applyLeagueDetail(league);
+      this.showNotice('경기 결과를 기록했습니다.', 'success');
+      return true;
+    });
+    return result === true;
+  }
+
+  async completeLeague(): Promise<void> {
+    const clanState = this.store.getState().clan;
+    if (clanState.mode === 'demo') {
+      this.demoLeagueAction('complete', (demo) => demo.completeLeague());
+      this.showNotice('리그를 종료했습니다.', 'success');
+      return;
+    }
+    const leagueId = clanState.league?.id;
+    if (!leagueId) return;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return;
+    await this.runClanAction('complete', async () => {
+      const league = await completeClanLeague(ctx.serverUrl, ctx.token, leagueId);
+      this.applyLeagueDetail(league);
+      this.showNotice('리그를 종료했습니다.', 'success');
+    });
+  }
+
+  async setAllowMidLeagueJoin(allow: boolean): Promise<void> {
+    const clanState = this.store.getState().clan;
+    if (clanState.mode === 'demo') {
+      this.demoLeagueAction('settings', (demo) => demo.setAllowMidLeagueJoin(allow));
+      this.showNotice(
+        allow ? '진행 중 새 클랜원 추가를 허용했습니다.' : '진행 중 새 클랜원 추가를 비허용으로 바꿨습니다.',
+        'success',
+      );
+      return;
+    }
+    const leagueId = clanState.league?.id;
+    if (!leagueId) return;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return;
+    await this.runClanAction('settings', async () => {
+      const league = await updateLeagueSettingsApi(ctx.serverUrl, ctx.token, leagueId, { allowMidLeagueJoin: allow });
+      this.applyLeagueDetail(league);
+      this.showNotice(
+        allow ? '진행 중 새 클랜원 추가를 허용했습니다.' : '진행 중 새 클랜원 추가를 비허용으로 바꿨습니다.',
+        'success',
+      );
+    });
+  }
+
+  async addLeagueTeamMember(teamId: string, userId: string): Promise<boolean> {
+    const clanState = this.store.getState().clan;
+    if (clanState.mode === 'demo') {
+      const demo = this.clanDemo;
+      if (!demo) return false;
+      try {
+        const league = demo.addMemberToTeam(teamId, userId);
+        this.syncDemoClan({ league });
+        this.showNotice('팀에 클랜원을 추가했습니다.', 'success');
+        return true;
+      } catch (error) {
+        this.showNotice(messageOf(error, '팀에 클랜원을 추가하지 못했습니다.'), 'error');
+        return false;
+      }
+    }
+    const leagueId = clanState.league?.id;
+    if (!leagueId) return false;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return false;
+    const result = await this.runClanAction(`addMember:${teamId}`, async () => {
+      const league = await addLeagueTeamMember(ctx.serverUrl, ctx.token, leagueId, teamId, userId);
+      this.applyLeagueDetail(league);
+      this.showNotice('팀에 클랜원을 추가했습니다.', 'success');
+      return true;
+    });
+    return result === true;
+  }
+
+  // -------------------------------------------------------------------------
   // 랭킹 / 설정
   // -------------------------------------------------------------------------
 
@@ -629,8 +1230,10 @@ export class AppController {
         connections: null,
         finalize: null,
         rejection: null,
+        clan: createInitialClanState(),
         route: 'home',
       });
+      this.clanDemo = null;
       await this.persistSession(null, null);
     } else {
       this.store.setState({ settings });
@@ -677,6 +1280,7 @@ export class AppController {
     this.clearOfflineTimers();
     this.offline = null;
     this.requeue = null;
+    this.clanDemo = null;
     if (this.storage) {
       await this.storage.removeItem(STORAGE_KEYS.session);
       await this.storage.removeItem(STORAGE_KEYS.profile);

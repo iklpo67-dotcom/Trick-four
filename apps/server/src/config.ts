@@ -30,6 +30,8 @@ export interface ServerConfig {
 
   /** JSON 파일 저장소 경로. null이면 인메모리 저장소 사용 (Supabase 설정이 있으면 Supabase 저장소 우선) */
   matchStorePath: string | null;
+  /** 5단계: 클랜·내전 리그 JSON 파일 저장소 경로. null이면 인메모리 관리 */
+  clanStorePath: string | null;
 
   /** 매칭 워커 틱 주기 */
   matchTickMs: number;
@@ -85,6 +87,7 @@ export const DEFAULT_CONFIG: ServerConfig = {
   supabaseJwtAudience: 'authenticated',
   allowGuests: true,
   matchStorePath: null,
+  clanStorePath: null,
   matchTickMs: 1000,
   bombWindowMs: 2000,
   turnTimeLeadMs: 25_000,
@@ -151,6 +154,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
     supabaseJwtAudience: readOptional(env, 'SUPABASE_JWT_AUDIENCE') ?? DEFAULT_CONFIG.supabaseJwtAudience,
     allowGuests: readBool(env, 'ALLOW_GUESTS', DEFAULT_CONFIG.allowGuests),
     matchStorePath: readOptional(env, 'MATCH_STORE_PATH'),
+    clanStorePath: readOptional(env, 'CLAN_STORE_PATH'),
     matchTickMs: readInt(env, 'MATCH_TICK_MS', DEFAULT_CONFIG.matchTickMs),
     bombWindowMs: readInt(env, 'BOMB_WINDOW_MS', DEFAULT_CONFIG.bombWindowMs),
     turnTimeLeadMs: readInt(env, 'TURN_TIME_LEAD_MS', DEFAULT_CONFIG.turnTimeLeadMs),

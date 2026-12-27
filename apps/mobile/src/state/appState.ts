@@ -15,8 +15,9 @@ import {
   type PublicUser,
   type ServerMessage,
 } from '../net/protocol';
+import type { ClanDetail, ClanRole, ClanSummary, LeagueDetail } from '../net/clanProtocol';
 
-export type Route = 'home' | 'matchmaking' | 'room' | 'table' | 'ranking' | 'settings';
+export type Route = 'home' | 'matchmaking' | 'room' | 'table' | 'ranking' | 'clan' | 'league' | 'settings';
 export type PlayMode = 'network' | 'offline';
 export type ConnectionStatus = 'idle' | 'connecting' | 'connected' | 'reconnecting';
 export type NoticeKind = 'info' | 'success' | 'error';
@@ -122,6 +123,40 @@ export interface LeaderboardState {
   updatedAt: number | null;
 }
 
+/** 5단계: 클랜 · 내전 리그 화면 상태 */
+export type ClanStatus = 'idle' | 'loading' | 'ready' | 'error';
+
+export interface ClanUiState {
+  /** 'demo' = 서버 없이 로컬 체험 모드, null = 서버 모드(또는 아직 시작 전) */
+  mode: 'demo' | null;
+  status: ClanStatus;
+  error: string | null;
+  /** 공개 클랜 목록 */
+  list: ClanSummary[];
+  myClanId: string | null;
+  myRole: ClanRole | null;
+  /** 내 클랜(또는 열람 중인 클랜) 상세 */
+  detail: ClanDetail | null;
+  /** 열려 있는 내전 리그 상세 */
+  league: LeagueDetail | null;
+  /** 진행 중인 액션 키 (버튼 로딩 표시) */
+  busy: string | null;
+}
+
+export function createInitialClanState(): ClanUiState {
+  return {
+    mode: null,
+    status: 'idle',
+    error: null,
+    list: [],
+    myClanId: null,
+    myRole: null,
+    detail: null,
+    league: null,
+    busy: null,
+  };
+}
+
 export interface SettingsState {
   haptics: boolean;
   effects: boolean;
@@ -160,6 +195,7 @@ export interface AppState {
   rejection: RejectionState | null;
   notice: NoticeState | null;
   leaderboard: LeaderboardState;
+  clan: ClanUiState;
   hydrated: boolean;
   storageKind: string;
 }
@@ -183,6 +219,7 @@ export function createInitialState(serverUrl: string): AppState {
     rejection: null,
     notice: null,
     leaderboard: { status: 'idle', rows: [], error: null, updatedAt: null },
+    clan: createInitialClanState(),
     hydrated: false,
     storageKind: 'memory',
   };
