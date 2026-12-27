@@ -44,13 +44,14 @@ Expo 개발 서버가 열리면 QR 코드를 Expo Go로 찍거나, 터미널에�
 ```bash
 npm run dev:mobile                       # Expo 개발 서버 (workspace @trickfour/mobile)
 npm run typecheck --workspace @trickfour/mobile
-npm run test --workspace @trickfour/mobile    # Vitest 84개 (아래 7장)
-npm run export:mobile:web                # expo export --platform web → apps/mobile/dist-web (정적 웹 빌드 스모크)
+npm run test --workspace @trickfour/mobile    # Vitest 105개 (아래 7장)
+npm run export:mobile:web                # expo export --platform web → apps/mobile/dist (정적 웹 빌드 · 웹 우선 출시 산출물)
 python3 apps/mobile/scripts/generate_brand_assets.py   # 4단계: 아이콘/적응형/스플래시/파비콘 재생성 (Pillow)
 ```
 
 > 참고: 이 개발 컨테이너(메모리 4GB·다중 워커 제약)에서는 `expo export --platform web`을 기본 워커 수로 실행하면 Metro 워커 스레드가 `Fatal process out of memory (CodeRange)`로 종료되는 현상이 있었습니다.
-> `--max-workers 1` + `NODE_OPTIONS=--max-old-space-size=1024`로 실행하면 정상 번들링됩니다(`export:web` 스크립트에 `--max-workers 1` 포함, `dist-web/`는 `.gitignore` 제외). 결과: `Web Bundled … apps/mobile/index.ts (261 modules)`, JS 627KB.
+> `--max-workers 1` + `NODE_OPTIONS=--max-old-space-size=1024`로 실행하면 정상 번들링됩니다(`export:web` 스크립트에 `--max-workers 1` 포함, `dist/`는 `.gitignore` 제외). 결과: `Web Bundled … apps/mobile/index.ts (261 modules)`, JS 627KB.
+> 웹 우선 출시용 `public/` 파일(`manifest.json`, `_redirects`, `index.html` 템플릿, `icons/`)이 `dist/`로 함께 복사됩니다. 배포 절차는 [`docs/WEB_DEPLOY.md`](../../docs/WEB_DEPLOY.md).
 > 일반 PC에서는 기본 설정으로도 동작합니다.
 
 ---
@@ -147,7 +148,7 @@ apps/mobile/
 │   │   └── BottomNav.tsx     # 홈/랭킹·전적/설정 하단 탭
 │   ├── navigation/AppNavigator.tsx  # 상태 기반 내비게이터 (React Navigation 미사용 — 의존성 최소화)
 │   └── screens/              # Home · Matchmaking · RoomLobby · Table · Ranking · Settings
-└── test/                     # Vitest 84개 (7장 아래 참고)
+└── test/                     # Vitest 105개 (7장 아래 참고)
 ```
 
 ### 4.1 기술 선택 요약
@@ -196,25 +197,26 @@ apps/mobile/
 | 검증 | 명령 | 결과 |
 |---|---|---|
 | 전체 타입체크 | `npm run typecheck` (game-engine + server + mobile) | ✅ 오류 0 |
-| 전체 테스트 | `npm test` | ✅ **273개 통과** = 엔진 117 + 서버 72 + **모바일 84** |
+| 전체 테스트 | `npm test` | ✅ **294개 통과** = 엔진 117 + 서버 72 + **모바일 105** |
 | 엔진·서버 빌드 | `npm run build` | ✅ 통과 |
-| Expo 웹 번들 스모크 | `npm run export:mobile:web` (= `NODE_OPTIONS=--max-old-space-size=1024 expo export --platform web --output-dir dist-web --max-workers 1`) | ✅ `Web Bundled … (263 modules)`, JS 652KB, `index.html` + `favicon.ico`(icon.png 연결) 생성 |
+| Expo 웹 번들 스모크 | `npm run export:mobile:web` (= `NODE_OPTIONS=--max-old-space-size=1024 expo export --platform web --output-dir dist --max-workers 1`) | ✅ `Web Bundled …`, JS 번들 + `index.html`(한국어·manifest 링크) + `favicon.ico` + `manifest.json` + `_redirects` + `icons/` 생성 |
 | UI 렌더 스모크(SSR) | `test/ui.render.test.tsx` · `test/account.test.tsx` | ✅ 핵심 컴포넌트 9개 + 약관 문서 본문(`LegalDocumentBody`) 렌더 |
 | 실제 서버 통합 | `test/server.integration.test.ts` | ✅ 임시 서버 기동 → 게스트 발급 → 방 생성 → 봇 3명 → 준비/시작 → **뷰만으로 매치 완주** → 정산 → 나가기 (STALE_STATE 거부 처리 포함) |
 | 브랜딩 에셋 확인 | `python3 apps/mobile/scripts/generate_brand_assets.py` + `read_file` 육안 확인 | ✅ 아이콘/적응형/스플래시/파비콘 — 48px·32px 축소에서도 식별 가능, 적응형 안전 영역 통과 |
 
-### 7.1 모바일 테스트 84개 구성 (`apps/mobile/test/`)
+### 7.1 모바일 테스트 105개 구성 (`apps/mobile/test/`)
 
 | 파일 | 개수 | 검증 내용 |
 |---|---|---|
 | `offlineMatch.test.ts` | 9 | 오프라인 매치 초기 뷰(8장·덱 24), 봇 그랜드 콜 선행, 교환 검증(중복·손에 없는 카드)·버전 불변, PLAY 규칙 거부 코드(`CANNOT_PASS_ON_LEAD`·`CARD_NOT_IN_HAND`·`INVALID_COMBO`), 시드 결정성, 타임아웃 기본 동작, **1000점 매치 완주**, `beginNextRound` 거부, 사람 좌석 변경 |
 | `legal.test.ts` | 5 | 매치 진행 중 사람 차례마다 **뷰 기반 합법 수 == 엔진 원본**(20회+ 비교), 비PLAY 빈 배열, 선택 카드 순서 무관 매칭, 선택 토글, 교환 슬롯 3장 완성/이동/해제 |
 | `appState.test.ts` | 17 | welcome·프로토콜 불일치, roomCreated/roomInfo/좌석·시작 가능 판정, 내 좌석 추정, queued/queueLeft/matched, matchStarted/state(뷰·버전·타이머·폭탄 정리), actionRejected, turnTimer/bombWindow/connection, **matchFinalized 랭크 MMR·전적(승/패/무/이미 정산/비랭크)**, MATCH_END finalize 유지, 공지, 오프라인 결과, error |
-| `utils.test.ts` | 14 | 티어 경계·진행도, 시간/경과/승률 포맷, 좌석 관계, actionId UUID v4 형식·고유성, requestId, 초대 코드 정규화/검증, 서버 주소 정규화/오류, HTTP·WS URL·토큰 인코딩, 플랫폼 기본 주소, 문양/특수패 테마·카드 면·점수 표시 |
+| `utils.test.ts` | 15 | 티어 경계·진행도, 시간/경과/승률 포맷, 좌석 관계, actionId UUID v4 형식·고유성, requestId, 초대 코드 정규화/검증, 서버 주소 정규화/오류, HTTP·WS URL·토큰 인코딩, 플랫폼 기본 주소, 문양/특수패 테마·카드 면·점수 표시, **4문양 색 대비(WCAG AA 4.5:1)** |
 | `net.test.ts` | 13 | guest 세션 요청/오류, health, leaderboard 파싱/빈/오류, 저장소 어댑터(SecureStore/웹/메모리 fallback·예외 처리), JSON 헬퍼, 최소 스토어 구독/부분 갱신/무알림 |
 | `socket.test.ts` | 6 | 연결 상태 전이, `sendAction`(actionId·expectedStateVersion), 메시지 파싱(잘못된 프레임 무시), **최초 연결 실패 시 재시도 없음**, 연결 후 끊김 시 **1s→2s 지수 백오프 재접속**, close 후 재시도 중단 |
 | `server.integration.test.ts` | 1 | 실제 서버 + 모바일 HTTP/WS/리듀서/합법 수로 친선 방 풀매치 완주·정산 (위 표 참고) |
-| `ui.render.test.tsx` | 9 | PlayingCard(일반·특수 4종·뒷면·선택/합법 라벨), HandFan(손패 수·슬롯 라벨), SeatBadge(관계·콜·AI·봇 대리·연결 끊김·탈주·아웃), TurnTimerBar, ScoreHeader, TrickArea(빈 트릭 안내·실제 제출 카드·족보 라벨·폭탄 배지) |
+| `ui.render.test.tsx` | 11 | PlayingCard(일반·특수 4종·뒷면·선택/합법 라벨), HandFan(손패 수·슬롯 라벨), SeatBadge(관계·콜·AI·봇 대리·연결 끊김·탈주·아웃), TurnTimerBar, ScoreHeader, TrickArea(빈 트릭 안내·실제 제출 카드·족보 라벨·폭탄 배지), **RuleSummary(콜·특수패 4종·폭탄·원투 렌더)** |
+| `webDeploy.test.ts` | 18 | **웹 우선 출시**: 배포 도메인 초기 서버 주소(미설정 안내) · `app.json` web/PWA 값 · `public/manifest.json`·`icons`·`_redirects`·`index.html` 템플릿 · 루트 `vercel.json`/`netlify.toml`/`deploy-web.yml` · 룰 요약 데이터(그랜드/스몰 콜·특수패 4종·폭탄·원투·상표 안전) |
 | `account.test.tsx` | 10 | **4단계**: 리더보드 nickname 파싱·표시 이름 fallback, `DELETE /account` 요청·401/404/405/네트워크 오류 구분, `EXPO_PUBLIC_SERVER_URL` 우선순위, 약관·개인정보·라이선스 3종 존재·내용·원작 상표 미포함·`LegalDocumentBody` 렌더 |
 
 > 환경 제약으로 **실기기/에뮬레이터 UI 직접 조작 테스트와 실제 기기 빌드(EAS)는 수행하지 않았습니다.** Expo 웹 번들 생성·SSR 렌더·실서버 통합까지는 자동 검증했습니다.

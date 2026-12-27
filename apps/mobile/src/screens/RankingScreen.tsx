@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { BottomNav } from '../components/BottomNav';
 import { Button } from '../components/Button';
+import { hasServerUrl } from '../net/config';
 import { appController } from '../state/appController';
 import { useAppState } from '../state/useAppStore';
 import { colors, font, radius, spacing } from '../theme';
@@ -21,6 +22,7 @@ export function RankingScreen() {
   }, [board.status]);
 
   const tier = tierForMmr(profile.mmr);
+  const serverConfigured = hasServerUrl(state.settings.serverUrl);
 
   return (
     <View style={styles.root}>
@@ -30,8 +32,8 @@ export function RankingScreen() {
       >
         <Text style={styles.title}>랭킹 · 전적</Text>
         <Text style={styles.subtitle}>
-          서버 주소: {state.settings.serverUrl} · 전체 리더보드는 랭크전 Elo 기준 상위 20명입니다. 닉네임이 없는 응답은
-          플레이어 ID 축약으로 표시합니다.
+          {serverConfigured ? `서버 주소: ${state.settings.serverUrl}` : '서버 미설정 — 오프라인 연습만 가능'} · 전체 리더보드는
+          랭크전 Elo 기준 상위 20명입니다. 닉네임이 없는 응답은 플레이어 ID 축약으로 표시합니다.
         </Text>
 
         {/* 내 전적 */}
@@ -82,13 +84,18 @@ export function RankingScreen() {
           </View>
         ) : board.status === 'error' ? (
           <View style={styles.emptyBox}>
-            <Text style={styles.emptyTitle}>📡 리더보드를 불러올 수 없습니다</Text>
+            <Text style={styles.emptyTitle}>
+              {serverConfigured ? '📡 리더보드를 불러올 수 없습니다' : '🌐 온라인 랭킹은 서버 연결 후 이용'}
+            </Text>
             <Text style={styles.emptyText}>{board.error}</Text>
             <Text style={styles.emptyText}>
-              서버가 실행 중인지 확인하고, 설정 화면에서 서버 주소를 점검해 주세요. 오프라인 연습은 서버 없이도
-              플레이할 수 있습니다.
+              {serverConfigured
+                ? '서버가 실행 중인지 확인하고, 설정 화면에서 서버 주소를 점검해 주세요. 오프라인 연습은 서버 없이도 플레이할 수 있습니다.'
+                : '설정 → 서버 주소에 게임 서버 주소를 입력하면 리더보드가 열립니다. “혼자 연습(AI 3명)”은 지금도 바로 플레이할 수 있어요.'}
             </Text>
-            <Button label="다시 시도" variant="secondary" small onPress={() => void appController.loadLeaderboard()} />
+            {serverConfigured ? (
+              <Button label="다시 시도" variant="secondary" small onPress={() => void appController.loadLeaderboard()} />
+            ) : null}
           </View>
         ) : board.status === 'ready' && board.rows.length === 0 ? (
           <View style={styles.emptyBox}>

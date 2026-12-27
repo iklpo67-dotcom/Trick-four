@@ -7,6 +7,9 @@
   apps/mobile/assets/adaptive-icon.png  1024x1024  Android 적응형 아이콘 전경 (투명, 안전 영역 66% 안에 배치)
   apps/mobile/assets/splash-icon.png    1024x1024  스플래시 (투명, 배경색 #12233D는 app.json splash.backgroundColor)
   apps/mobile/assets/favicon.png        48x48      웹 파비콘
+  apps/mobile/public/icons/icon-192.png       192x192   PWA 매니페스트 아이콘 (홈 화면 추가)
+  apps/mobile/public/icons/icon-512.png       512x512   PWA 매니페스트 아이콘 (설치·스플래시)
+  apps/mobile/public/icons/apple-touch-icon.png 180x180 iOS 홈 화면 아이콘
 
 디자인:
   딥 네이비(#12233D) 바탕 + 골드/코랄/민트/스카이 포인트.
@@ -31,6 +34,7 @@ except Exception:  # pragma: no cover - numpy 없이도 동작하도록(느린 �
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS = os.path.join(ROOT, "assets")
+PUBLIC_ICONS = os.path.join(ROOT, "public", "icons")
 
 NAVY = (18, 35, 61)          # #12233D
 NAVY_DEEP = (11, 22, 40)     # #0B1628
@@ -382,8 +386,9 @@ def make_favicon(out_size: int = 48, supersample: int = 16) -> Image.Image:
 
 def main() -> None:
     os.makedirs(ASSETS, exist_ok=True)
+    icon = make_icon()
     outputs = {
-        "icon.png": make_icon(),
+        "icon.png": icon,
         "adaptive-icon.png": make_adaptive_icon(),
         "splash-icon.png": make_splash_icon(),
         "favicon.png": make_favicon(),
@@ -392,6 +397,19 @@ def main() -> None:
         path = os.path.join(ASSETS, name)
         img.save(path, "PNG", optimize=True)
         print(f"wrote {path} ({img.size[0]}x{img.size[1]}, {img.mode})")
+
+    # PWA 아이콘 (public/icons) — 앱 아이콘(1024)을 축소해 같은 브랜드 이미지를 유지한다.
+    os.makedirs(PUBLIC_ICONS, exist_ok=True)
+    pwa_icons = {
+        "icon-192.png": 192,
+        "icon-512.png": 512,
+        "apple-touch-icon.png": 180,
+    }
+    for name, size in pwa_icons.items():
+        pwa = icon.resize((size, size), Image.LANCZOS)
+        path = os.path.join(PUBLIC_ICONS, name)
+        pwa.save(path, "PNG", optimize=True)
+        print(f"wrote {path} ({pwa.size[0]}x{pwa.size[1]}, {pwa.mode})")
 
 
 if __name__ == "__main__":

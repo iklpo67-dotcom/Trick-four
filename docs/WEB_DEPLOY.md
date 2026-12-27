@@ -1,0 +1,185 @@
+# 트릭포(TrickFour) 웹 배포 가이드 — 5~10분 만에 공개 URL 만들기
+
+> 대상: **웹 우선 출시(Web-first)** — GitHub 저장소만 클라우드에 연결하면 별도 앱 설치 없이 브라우저에서 바로 플레이할 수 있는 공개 URL이 만들어집니다.
+> **서버가 없어도 AI 3명 연습 모드는 즉시 플레이 가능**하고, 온라인 멀티플레이·랭크전은 게임 서버를 붙인 뒤 환경변수 한 줄(`EXPO_PUBLIC_SERVER_URL`)만 추가하면 됩니다.
+> 스토어 빌드(EAS)·Supabase·게임 서버 상세 절차는 기존 [`docs/DEPLOY.md`](DEPLOY.md)를 그대로 사용합니다.
+
+```
+[브라우저 / 홈 화면 PWA]
+        │  HTTPS (정적 파일: apps/mobile/dist)
+        ▼
+[Vercel · Cloudflare Pages · Netlify]  ← GitHub Trick-four push 시 자동 빌드·배포
+        │  (온라인 기능을 켤 때만) HTTPS/WSS
+        ▼
+[게임 서버 Fly.io / Render] ──▶ [Supabase PostgreSQL]
+```
+
+---
+
+## 1. 먼저 알아 두기 — 서버 없이 되는 것 / 서버가 필요한 것
+
+| 기능 | 서버 없이 | 비고 |
+|---|---|---|
+| **혼자 연습 (AI 3명)** | ✅ 바로 플레이 | 웹 배포만 하면 끝. 게임 로직이 브라우저 안에서 실행됩니다 |
+| MMR·전적 저장 | ✅ 브라우저 `localStorage` | 기기·브라우저별로 저장(서버 동기화 아님) |
+| 홈 화면에 추가(PWA) | ✅ 배포만 하면 가능 | iOS Safari / Android Chrome |
+| 친선 방(초대 코드)·일반/랭크 랜덤 매칭·리더보드 | ❌ 게임 서버 필요 | 4장 참고 (`docs/DEPLOY.md` 1~5장) |
+
+저장소에는 웹 배포 설정이 이미 들어 있습니다.
+
+| 파일 | 역할 |
+|---|---|
+| `vercel.json` | Vercel용: 빌드 명령 `npm run build:web`, 출력 `apps/mobile/dist`, SPA fallback(`/(.*)` → `/index.html`), 보안 헤더 |
+| `netlify.toml` | Netlify용: 같은 빌드 명령·출력 디렉터리, `/*` → `/index.html` 200 redirect, 보안 헤더 |
+| `apps/mobile/public/_redirects` | Cloudflare Pages용 SPA fallback (`/* /index.html 200`) |
+| `apps/mobile/public/manifest.json` | PWA 매니페스트 (이름 `트릭포`, 테마/배경 `#12233D`, `standalone`, 192/512 아이콘) |
+| `apps/mobile/public/index.html` | 웹 `index.html` 템플릿 (한국어, viewport-fit, 매니페스트·apple-touch-icon·iOS 홈 화면 메타) |
+| `apps/mobile/public/icons/` | PWA 아이콘 192·512·apple-touch-icon(180) |
+| `.github/ci/deploy-web.yml` | push 시 타입체크·테스트·빌드·웹 export·산출물 검증(CI) + 아티팩트 업로드. **워크플로 템플릿** — GitHub에서 `.github/workflows/deploy-web.yml` 로 복사(또는 `workflows` 권한이 있는 계정으로 `git mv`)하면 push마다 자동 실행됩니다 |
+
+공통 빌드 값:
+
+- **Build command**: `npm run build:web` (= `@trickfour/game-engine` 빌드 → `@trickfour/mobile` Expo 웹 export `apps/mobile/dist`)
+- **Output / Publish directory**: `apps/mobile/dist`
+- **Node.js**: 20 이상 (22 권장)
+
+> **CI 워크플로 참고**: Pickle의 GitHub 연결(GitHub App)에는 `workflows` 쓰기 권한이 없어 `.github/workflows/deploy-web.yml` 경로를 직접 push할 수 없었습니다. 같은 내용을 `.github/ci/deploy-web.yml` 에 템플릿으로 커밋해 두었으니, GitHub 웹 → **Add file → Create new file** 로 경로를 `.github/workflows/deploy-web.yml` 로 바꿔 붙여넣고 커밋하거나, 로컬에서 workflows 권한이 있는 계정으로 `git mv .github/ci/deploy-web.yml .github/workflows/deploy-web.yml && git commit && git push` 하면 활성화됩니다. (Vercel·Cloudflare·Netlify 자동 배포에는 이 워크플로가 없어도 무관합니다.)
+
+---
+
+## 2. Option A (추천 · 가장 쉬움): Vercel — 약 5분
+
+1. <https://vercel.com/signup> → **Continue with GitHub** → GitHub 로그인·권한 승인.
+2. Dashboard → **Add New… → Project** → **Import Git Repository** 에서 `iklpo67-dotcom/Trick-four` → **Import**.
+3. 프로젝트 설정 화면에서 아래처럼 확인합니다. `vercel.json` 이 저장소 루트에 있어 대부분 자동으로 채워집니다.
+
+| 항목 | 입력/확인 값 |
+|---|---|
+| Framework Preset | **Other** (자동 감지 사용 안 함) |
+| Root Directory | `./` (저장소 루트, 기본값) |
+| Build Command | `npm run build:web` |
+| Output Directory | `apps/mobile/dist` |
+| Install Command | `npm ci` |
+| Environment Variables | **지금은 비워 둠** (온라인 서버를 붙일 때만 4장에서 추가) |
+
+4. **Deploy** 클릭 → 첫 빌드는 2~5분 정도 걸립니다(Expo 웹 번들). 완료되면 `https://<프로젝트>.vercel.app` 형태의 공개 URL이 나옵니다.
+5. 휴대폰·PC 브라우저로 URL을 열고 **혼자 연습 (AI 3명)** 을 누르면 바로 플레이됩니다.
+6. 이후 `main` 브랜치에 push할 때마다 자동 재배포됩니다. 커스텀 도메인은 Project → Settings → Domains 에서 연결(선택).
+
+> Vercel Hobby(무료) 플랜은 개인 프로젝트에 쓸 수 있습니다. 빌드 실패 시 Project → Deployments 로그에서 원인을 확인하세요(7장 참고).
+
+---
+
+## 3. Option B: Cloudflare Pages / Netlify
+
+### 3.1 Cloudflare Pages (무료 플랜·트래픽 여유)
+
+1. <https://dash.cloudflare.com> 로그인 → 좌측 **Workers & Pages → Create → Pages → Connect to Git** → GitHub `iklpo67-dotcom/Trick-four` 선택.
+2. 프로젝트 이름(예: `trickfour`) → Production branch: `main`.
+3. 빌드 설정:
+   - Framework preset: **None**
+   - Build command: `npm run build:web`
+   - Build output directory: `apps/mobile/dist`
+   - Environment variables(선택, 권장): `NODE_VERSION` = `22`
+4. **Save and Deploy** → `https://<프로젝트>.pages.dev` 공개 URL 생성.
+5. `apps/mobile/public/_redirects` 가 빌드 산출물에 복사되어 새로고침·직접 링크도 `index.html` 로 200 응답합니다.
+
+### 3.2 Netlify (대안)
+
+1. <https://app.netlify.com> → **Add new site → Import an existing project** → GitHub `iklpo67-dotcom/Trick-four` 선택.
+2. 저장소 루트의 `netlify.toml` 이 자동 적용됩니다.
+   - Build command: `npm run build:web`
+   - Publish directory: `apps/mobile/dist`
+   - Redirect: `/*` → `/index.html` **200**
+3. **Deploy** → `https://<사이트>.netlify.app` 생성.
+4. 환경변수가 필요하면 Site configuration → Environment variables 에서 추가한 뒤 **Trigger deploy** 로 다시 배포합니다.
+
+---
+
+## 4. 온라인 멀티플레이·랭크전 붙이기 (원할 때)
+
+서버 없이도 연습 모드는 이미 동작합니다. 온라인 기능을 열려면 아래 순서로 진행합니다(세부 명령은 [`docs/DEPLOY.md`](DEPLOY.md) 참고).
+
+1. **Supabase 프로젝트 생성 + SQL 적용**
+   - `docs/DEPLOY.md` 1장 → 프로젝트 생성
+   - `docs/DEPLOY.md` 2장 → SQL Editor에서 **순서대로** 실행:
+     1. [`apps/server/sql/001_init.sql`](../apps/server/sql/001_init.sql)
+     2. [`apps/server/sql/002_leaderboard_and_account.sql`](../apps/server/sql/002_leaderboard_and_account.sql)
+   - 값 확보: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`(서버 전용, 절대 앱/저장소에 노출 금지), `SUPABASE_JWT_SECRET`
+2. **게임 서버 배포 (Fly.io 또는 Render)**
+   - `docs/DEPLOY.md` 4장(Fly.io) 또는 5장(Render) 그대로 진행 → 시크릿 등록 → 배포.
+   - 확인: `curl -s https://trickfour-server.fly.dev/health` → `200` + `"status":"ok"`.
+3. **웹 호스팅에 환경변수 한 줄 추가**
+   - 변수 이름(Key): `EXPO_PUBLIC_SERVER_URL`
+   - 값(Value): `https://trickfour-server.fly.dev` (본인 서버 주소, `https://` 권장 — 앱이 자동으로 `wss://` 사용)
+
+   | 호스팅 | 추가 위치 | 반영 방법 |
+   |---|---|---|
+   | **Vercel** | Project → Settings → Environment Variables → Production(필요 시 Preview도) | Deployments → 최신 배포 ⋯ → **Redeploy** |
+   | **Cloudflare Pages** | Settings → Environment variables | 배포 목록 → **Retry deployment** |
+   | **Netlify** | Site configuration → Environment variables | **Trigger deploy** |
+
+   > Expo는 `EXPO_PUBLIC_` 환경변수를 **빌드 시점**에 번들에 넣습니다. 값을 추가·변경한 뒤에는 반드시 **재배포**해야 반영됩니다.
+4. **동작 확인**: 홈의 **일반 랜덤 매칭 / 랭크 랜덤 매칭 / 친선 방**이 연결되고, **랭킹/전적** 탭에서 리더보드가 보입니다.
+
+**재빌드 없이 서버 주소만 바꾸고 싶을 때**: 배포된 앱 → **설정 → 서버 주소** 에 `https://...` 입력 → **연결 테스트** → **주소 저장**. (브라우저 `localStorage` 에 기기별로 저장됩니다.)
+
+> 참고: 현재 게스트 세션 ID(`guest_...`)는 UUID가 아니어서 Supabase DB에 영구 저장되지 않고 서버 메모리에 유지됩니다. 영구 전적·랭크 저장은 Supabase Auth(JWT) 사용자 연동 후 가능합니다(`docs/DEPLOY.md` 3장 각주).
+
+---
+
+## 5. 스마트폰 홈 화면에 추가 (PWA)
+
+### Android · Chrome
+1. Chrome에서 배포 URL을 엽니다.
+2. 오른쪽 위 **⋮ → 홈 화면에 추가**(또는 **앱 설치**) → **설치/추가**.
+3. 홈 화면에 **트릭포** 아이콘이 생기고, 누르면 브라우저 주소창 없이 전체 화면(standalone)으로 열립니다.
+
+### iPhone · Safari
+1. **반드시 Safari** 로 배포 URL을 엽니다(인앱 브라우저·타사 브라우저에서는 메뉴가 없을 수 있음).
+2. 하단 **공유(⬆) → 홈 화면에 추가** → 이름이 `트릭포` 인지 확인 → **추가**.
+3. 홈 화면의 **트릭포** 아이콘으로 실행하면 전체 화면으로 열립니다.
+
+### PC (Chrome / Edge)
+- 주소창 오른쪽의 **설치** 아이콘(⊕ 또는 모니터 모양) → 설치.
+
+> 홈 화면 추가 후 첫 실행에는 인터넷 연결이 필요합니다(서비스 워커 기반 오프라인 캐시는 아직 포함하지 않았습니다). 한 번 로드된 뒤의 **혼자 연습(AI 3명)** 은 서버 없이 동작합니다.
+
+---
+
+## 6. 배포 후 확인 체크리스트
+
+- [ ] `https://<도메인>/` → 탭 제목이 **트릭포**, 한국어 화면, 깨끗한 홈
+- [ ] 홈 배너에 **“혼자 연습(AI 3명)으로 바로 플레이 가능 / 온라인 멀티플레이는 서버 주소 연결 후 이용”** 안내가 보이고 `localhost:2567` 연결 오류가 없음
+- [ ] **혼자 연습 (AI 3명)** → 그랜드 콜부터 한 라운드 진행
+- [ ] 온라인 버튼(일반/랭크 매칭·친선 방)을 눌렀을 때 빨간 연결 오류 대신 안내 토스트가 뜸
+- [ ] `https://<도메인>/manifest.json` 200 → `"name": "트릭포"`, `"theme_color": "#12233D"`, `"display": "standalone"`
+- [ ] `https://<도메인>/favicon.ico` 200, `https://<도메인>/icons/icon-192.png` 200
+- [ ] 아무 하위 경로(예: `/room/ABC123`)로 새로고침해도 404가 아니라 앱이 뜸(SPA fallback)
+- [ ] 홈 화면에 추가 후 standalone 창으로 실행됨
+- [ ] (온라인 설정 시) 설정 → 서버 주소 → **연결 테스트** 성공, 랭킹 탭 리더보드 로드
+
+---
+
+## 7. 문제 해결
+
+| 증상 | 원인 · 해결 |
+|---|---|
+| 빌드가 `apps/mobile/dist` 를 못 찾음 | Output/Publish Directory 가 `apps/mobile/dist` 인지, Build command 가 `npm run build:web` 인지 확인 |
+| 빌드 중 메모리 부족(OOM, exit 137) | 빌드 명령을 `NODE_OPTIONS=--max-old-space-size=1024 npm run build:web` 로 지정(로컬도 동일). 로컬은 `NODE_OPTIONS=--max-old-space-size=1024 npm run build:web` |
+| 페이지는 뜨는데 새로고침하면 404 | SPA fallback 미적용 — `vercel.json` 의 rewrites, `netlify.toml` 의 redirect, `_redirects` 가 산출물에 있는지 확인 |
+| 배포 사이트에서 `localhost:2567` 연결 오류 | `EXPO_PUBLIC_SERVER_URL` 이 없거나 환경변수 추가 후 재배포하지 않음. 값 확인 후 Redeploy. 또는 설정 → 서버 주소에 직접 입력 |
+| 환경변수를 넣었는데 예전 화면이 보임 | Expo는 빌드 시점 인라인 — 최신 배포가 새 빌드인지 확인하고 브라우저 새로고침(캐시 무시) |
+| Node 버전 오류 | Vercel: Project → Settings → General → Node.js Version `22.x` / Cloudflare·Netlify: `NODE_VERSION=22` |
+| Vercel URL이 비밀번호·로그인을 요구 | Project → Settings → Deployment Protection → Production 에서 Vercel Authentication 비활성화(또는 공개 도메인 사용) |
+| iPhone에서 “홈 화면에 추가”가 없음 | Safari로 열었는지 확인(인앱 브라우저·타사 브라우저 불가) |
+| 홈 화면 아이콘이 바뀌지 않음 | 기존 아이콘을 삭제하고 다시 추가(브라우저 아이콘 캐시) |
+| 로컬에서 웹 빌드 확인 | `NODE_OPTIONS=--max-old-space-size=1024 npm run build:web` → `apps/mobile/dist/index.html` 등을 확인. `npx serve apps/mobile/dist` 등으로 정적 서버 실행 |
+
+---
+
+## 8. 비용 메모
+
+- **Vercel Hobby / Cloudflare Pages / Netlify 무료 플랜**으로 개인 공개·테스트는 충분합니다(정책·한도는 각 서비스 변동 가능).
+- 커스텀 도메인은 선택(연 수만 원 수준).
+- Supabase·게임 서버 비용은 [`docs/DEPLOY.md`](DEPLOY.md) 0장 참고.

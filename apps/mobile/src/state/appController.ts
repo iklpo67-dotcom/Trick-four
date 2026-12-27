@@ -8,7 +8,16 @@
 import type { Seat } from '@trickfour/game-engine';
 import { Platform, Vibration } from 'react-native';
 
-import { configuredServerUrl, defaultServerUrl, normalizeServerUrl, toWsUrl } from '../net/config';
+import {
+  WEB_LEADERBOARD_NOTICE,
+  WEB_PRACTICE_NOTICE,
+  configuredServerUrl,
+  currentWebHostname,
+  hasServerUrl,
+  initialServerUrl,
+  normalizeServerUrl,
+  toWsUrl,
+} from '../net/config';
 import type { ClientAction, PublicUser } from '../net/protocol';
 import {
   AccountDeleteError,
@@ -71,7 +80,9 @@ export class AppController {
   private requeue: { mode: 'casual' | 'ranked'; allowBotFill: boolean } | null = null;
 
   constructor() {
-    this.store = createStore(createInitialState(defaultServerUrl(Platform.OS, configuredServerUrl())));
+    // 웹 배포 도메인에서 EXPO_PUBLIC_SERVER_URL이 없으면 서버 주소를 비워 둔다(오프라인 연습 우선 안내).
+    const hostname = Platform.OS === 'web' ? currentWebHostname() : null;
+    this.store = createStore(createInitialState(initialServerUrl(Platform.OS, configuredServerUrl(), hostname)));
   }
 
   // -------------------------------------------------------------------------
@@ -161,6 +172,7 @@ export class AppController {
   async ensureSession(forceNew = false): Promise<{ token: string; user: PublicUser }> {
     const state = this.store.getState();
     if (!forceNew && state.token && state.user) return { token: state.token, user: state.user };
+    if (!hasServerUrl(state.settings.serverUrl)) throw new Error(WEB_PRACTICE_NOTICE);
 
     const session = await requestGuestSession(state.settings.serverUrl, state.settings.nickname);
     this.store.setState({ token: session.token, user: session.user });
@@ -271,6 +283,11 @@ export class AppController {
   }
 
   private async ensureConnected(): Promise<boolean> {
+    if (!hasServerUrl(this.store.getState().settings.serverUrl)) {
+      // 서버 미설정 웹 배포판 — localhost:2567 연결 실패 대신 오프라인 연습을 안내한다.
+      this.showNotice(WEB_PRACTICE_NOTICE, 'info');
+      return false;
+    }
     try {
       await this.connectNetwork();
       return true;
@@ -558,6 +575,12 @@ export class AppController {
 
   async loadLeaderboard(): Promise<void> {
     const state = this.store.getState();
+    if (!hasServerUrl(state.settings.serverUrl)) {
+      this.store.setState({
+        leaderboard: { status: 'error', rows: [], error: WEB_LEADERBOARD_NOTICE, updatedAt: null },
+      });
+      return;
+    }
     this.store.setState({ leaderboard: { ...state.leaderboard, status: 'loading', error: null } });
     try {
       const rows = await fetchLeaderboard(state.settings.serverUrl, 20);

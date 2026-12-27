@@ -3,7 +3,9 @@
 > 4명이 2:2 팀을 이뤄 56장 덱으로 **1000점**을 먼저 달성하는 온라인 카드게임 — 지인·커뮤니티 무료 공개, 랜덤 매칭·랭크전 지원.
 
 **트릭포(TrickFour)** 는 Expo(React Native) 모바일 앱 + Node.js 실시간 서버 + Supabase 백엔드로 구성되는 프로젝트입니다.
-이 저장소는 **1단계(설계 문서 + 공유 TypeScript 게임 엔진 + 단위 테스트)**, **2단계(실시간 방·매칭·랭크 서버 + AI 봇 대리 + Supabase SQL 스키마)**, **3단계(Expo 모바일 UI 프로토타입 + 오프라인 AI 연습 모드)**, **4단계(Supabase 실 DB 저장소·계정 삭제 API·배포 구성·브랜딩 에셋·법무/스토어 출시 문서)** 산출물을 포함합니다.
+이 저장소는 **1단계(설계 문서 + 공유 TypeScript 게임 엔진 + 단위 테스트)**, **2단계(실시간 방·매칭·랭크 서버 + AI 봇 대리 + Supabase SQL 스키마)**, **3단계(Expo 모바일 UI 프로토타입 + 오프라인 AI 연습 모드)**, **4단계(Supabase 실 DB 저장소·계정 삭제 API·배포 구성·브랜딩 에셋·법무/스토어 출시 문서)**, **웹 우선 출시(웹 정적 배포 설정·PWA 매니페스트·모바일 웹 최적화·웹 배포 가이드)** 산출물을 포함합니다.
+
+> **🌐 웹 우선 출시(Web-first)**: 앱 설치 없이 브라우저에서 바로 플레이 — Vercel에 GitHub 저장소를 연결하면 5~10분 만에 공개 URL이 생기고, 서버 없이도 **혼자 연습(AI 3명)** 이 바로 동작합니다(온라인 멀티플레이·랭크전은 게임 서버 + `EXPO_PUBLIC_SERVER_URL` 연결 후). 단계별 안내는 [`docs/WEB_DEPLOY.md`](docs/WEB_DEPLOY.md).
 
 | 항목 | 값 |
 |---|---|
@@ -12,6 +14,7 @@
 | 공유 엔진 패키지 | `@trickfour/game-engine` |
 | 규칙 버전 | `trickfour-classic-v1` |
 | 문서 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) · [`docs/RULES.md`](docs/RULES.md) · [`docs/DEPLOY.md`](docs/DEPLOY.md) |
+| 웹 배포 | [`docs/WEB_DEPLOY.md`](docs/WEB_DEPLOY.md) — Vercel(추천)·Cloudflare Pages·Netlify·PWA 홈 화면 추가 |
 | 출시 문서 | [`docs/PRIVACY_POLICY.md`](docs/PRIVACY_POLICY.md) · [`docs/TERMS_OF_SERVICE.md`](docs/TERMS_OF_SERVICE.md) · [`docs/STORE_LISTING.md`](docs/STORE_LISTING.md) |
 
 ---
@@ -22,8 +25,9 @@
 - **2단계 완료**: `@trickfour/server` 실시간 서버(`ws` WebSocket) — 친선 방(초대 코드)·4인 룸, 랜덤 매칭 큐(일반전/랭크전·Elo 허용 폭·AI 봇 충원), 서버 권위 판정·좌석별 `PlayerView` 동기화, 턴 타이머·재접속 유예·AI 봇 대리·탈주 페널티, 멱등 Elo 정산, `/health`, Supabase PostgreSQL 스키마·RLS·계정 삭제 함수([`apps/server/README.md`](apps/server/README.md)). 엔진에 합법 수 열거 `getLegalPlays` 와 휴리스틱 봇 `chooseBotAction` 추가.
 - **3단계 완료(UI 프로토타입)**: `@trickfour/mobile` Expo(React Native) 앱 — 홈/로비(게스트 세션·MMR/티어 요약), 매칭 대기(순서·경과·봇 충원 옵션), 친선 방 대기실(6자리 초대 코드·4좌석·봇/준비/시작), 게임 테이블(좌석 배지·트릭 영역·손패/합법 수 힌트·턴 타이머·교환/콜/소원/용 양도·라운드/매치 결과), 랭킹/전적(리더보드), 설정(서버 주소·진동/효과·룰 요약·계정 삭제 안내). 서버 없이 **1인 + AI 3명 오프라인 연습**을 바로 플레이하며, `@trickfour/server` WebSocket에 연결해 친선 방·랜덤 매칭도 동작([`apps/mobile/README.md`](apps/mobile/README.md)).
 - **4단계 완료(배포·출시 준비)**: `SupabaseMatchStore`(REST/RPC `finalize_match`·`get_leaderboard`·`delete_account`, fetch 기반) 자동 선택, `GET /leaderboard` 닉네임 포함, `DELETE /account` 인증 삭제 API, 앱 내 리더보드 닉네임 표시·계정 삭제 서버 연동·약관/개인정보/오픈소스 라이선스 시트, `Dockerfile`·`render.yaml`·`fly.toml`·`docs/DEPLOY.md`, 자체 제작 아이콘/적응형/스플래시/파비콘 + `eas.json`(1.0.0), 개인정보처리방침·이용약관·스토어 메타데이터 문서. 외부 계정 생성·클라우드 배포·스토어 제출은 남겨 두었습니다(6장 체크리스트).
-- **테스트 상태**: `npm test` — 엔진 117개 + 서버 72개 + 모바일 84개 = **273개 테스트 전부 통과** (`npm run typecheck` · `npm run build` 포함, Expo 웹 번들 스모크 검증 완료).
-- **다음 단계(사용자 작업)**: Supabase 프로젝트 생성·SQL 적용 → Fly.io/Render 배포 → `EXPO_PUBLIC_SERVER_URL` 설정 후 EAS 빌드 → 스토어 개발자 계정 생성·심사 제출 ([`docs/DEPLOY.md`](docs/DEPLOY.md), [`docs/STORE_LISTING.md`](docs/STORE_LISTING.md)).
+- **웹 우선 출시(Web-first)**: `vercel.json`·`netlify.toml`·`apps/mobile/public/_redirects` 정적 배포 설정, PWA `manifest.json`·아이콘(192/512/apple-touch)·한국어 `index.html` 템플릿, 배포 도메인에서 서버 미설정 시 “혼자 연습(AI 3명) 바로 가능 + 온라인은 서버 연결 후” 안내, `.github/ci/deploy-web.yml` 웹 빌드 검증 CI 템플릿(`.github/workflows/`에 복사 시 자동 실행), `docs/WEB_DEPLOY.md` 가이드. 4문양 색 대비 강화, 설정·홈 룰 요약(그랜드/스몰 콜·특수패 4종·폭탄·원투) 보강.
+- **테스트 상태**: `npm test` — 엔진 117개 + 서버 72개 + 모바일 105개 = **294개 테스트 전부 통과** (`npm run typecheck` · `npm run build` · `npm run build:web` 포함, Expo 웹 번들·PWA 산출물 검증 완료).
+- **다음 단계(사용자 작업)**: 웹 우선 출시 — Vercel에 저장소 연결 → 공개 URL 생성([`docs/WEB_DEPLOY.md`](docs/WEB_DEPLOY.md)) → 온라인 기능은 Supabase 프로젝트·SQL(001→002) → Fly.io/Render 게임 서버 → `EXPO_PUBLIC_SERVER_URL` 설정([`docs/DEPLOY.md`](docs/DEPLOY.md)) → 스토어 출시는 EAS 빌드·개발자 계정·심사 제출([`docs/STORE_LISTING.md`](docs/STORE_LISTING.md)).
 
 ---
 
@@ -36,10 +40,14 @@
 ├── tsconfig.base.json
 ├── .gitignore / .dockerignore
 ├── render.yaml                  # Render Blueprint 배포 예시 (4단계)
+├── vercel.json                  # 웹 우선 출시: Vercel 정적 배포 (build:web → apps/mobile/dist, SPA fallback, 보안 헤더)
+├── netlify.toml                 # 웹 우선 출시: Netlify 대안 배포 설정
+├── .github/ci/deploy-web.yml    # 웹 빌드 검증 CI 템플릿(push 시 typecheck·test·build·export·산출물 검사 — .github/workflows/ 에 복사하면 활성화)
 ├── docs/
 │   ├── ARCHITECTURE.md          # 시스템 구조·상태 머신·치트 방지·매칭/랭크·출시 체크리스트
 │   ├── RULES.md                 # 트릭포 룰셋 v1 (엔진 판정의 단일 기준)
 │   ├── DEPLOY.md                # 4단계: Supabase → Fly.io/Render → 앱 운영 URL 전환 가이드
+│   ├── WEB_DEPLOY.md            # 웹 우선 출시: Vercel/Cloudflare Pages/Netlify 배포·PWA 홈 화면 추가 가이드
 │   ├── PRIVACY_POLICY.md        # 개인정보처리방침 (한국어)
 │   ├── TERMS_OF_SERVICE.md      # 이용약관 (한국어)
 │   └── STORE_LISTING.md         # 스토어 메타데이터·스크린샷·Data Safety/App Privacy
@@ -62,7 +70,7 @@
     ├── server/                  # @trickfour/server — 2~4단계 (README·sql/.env.example·Dockerfile·fly.toml)
     │   ├── sql/001_init.sql     # 테이블·RLS·finalize_match·delete_account
     │   └── sql/002_leaderboard_and_account.sql  # 4단계: get_leaderboard RPC·인덱스·RLS 검증
-    └── mobile/                  # @trickfour/mobile — 3~4단계 Expo 앱 (src/·test/·assets/·eas.json·scripts/README)
+    └── mobile/                  # @trickfour/mobile — 3~4단계 Expo 앱 + 웹/PWA(public/manifest.json·_redirects·index.html·icons, src/·test/·assets/·eas.json·scripts/README)
 ```
 
 ---
@@ -76,8 +84,9 @@
 npm install          # 워크스페이스 의존성 설치 (엔진·서버)
 
 npm run typecheck    # tsc --noEmit (game-engine + apps/server + apps/mobile)
-npm test             # Vitest 전체 실행 (엔진 117 + 서버 72 + 모바일 84 = 273 tests)
+npm test             # Vitest 전체 실행 (엔진 117 + 서버 72 + 모바일 105 = 294 tests)
 npm run build        # game-engine 빌드 → apps/server 빌드
+npm run build:web    # 웹 우선 출시: game-engine 빌드 → Expo 웹 export → apps/mobile/dist (정적 배포 산출물)
 npm run dev:server   # 서버 빌드 후 기동 (기본 http://0.0.0.0:2567, /health)
 npm run dev:mobile   # Expo 모바일 앱 개발 서버 (별도 터미널; 오프라인 연습은 서버 없이도 가능)
 
@@ -88,7 +97,7 @@ python3 apps/mobile/scripts/generate_brand_assets.py   # icon/adaptive-icon/spla
 
 - 엔진만 실행하려면: `cd packages/game-engine && npx vitest run`
 - 서버만 실행/테스트: `npm run test --workspace @trickfour/server` · `npm run typecheck --workspace @trickfour/server` · `npm run build --workspace @trickfour/server`
-- 모바일만 테스트/타입체크: `npm run test --workspace @trickfour/mobile` · `npm run typecheck --workspace @trickfour/mobile` · 웹 번들 스모크 `npm run export:mobile:web`
+- 모바일만 테스트/타입체크: `npm run test --workspace @trickfour/mobile` · `npm run typecheck --workspace @trickfour/mobile` · 웹 번들 `npm run build:web` (또는 `NODE_OPTIONS=--max-old-space-size=1024 npm run export:mobile:web`)
 - 테스트 감시 모드: `npm run test:watch --workspace @trickfour/game-engine`
 - 서버 상세(프로토콜·환경변수·SQL·4단계 Supabase 저장소): [`apps/server/README.md`](apps/server/README.md)
 - 모바일 상세(화면·서버 주소 설정·오프라인 연습·브랜딩 에셋·검증 결과): [`apps/mobile/README.md`](apps/mobile/README.md)

@@ -10,6 +10,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { BottomNav } from '../components/BottomNav';
 import { Button } from '../components/Button';
+import { RuleSummaryCard } from '../components/RuleSummary';
+import { hasServerUrl } from '../net/config';
 import { appController } from '../state/appController';
 import { useAppState } from '../state/useAppStore';
 import { BRAND, colors, font, radius, spacing } from '../theme';
@@ -23,20 +25,27 @@ export function HomeScreen() {
   const [busy, setBusy] = useState<string | null>(null);
 
   const { profile, user, connection, settings } = state;
+  const serverConfigured = hasServerUrl(settings.serverUrl);
   const tier = tierForMmr(profile.mmr);
   const progress = tierProgress(profile.mmr);
   const progressWidth = `${Math.round(progress * 100)}%` as `${number}%`;
 
-  const connectionLabel =
-    connection === 'connected'
+  const connectionLabel = serverConfigured
+    ? connection === 'connected'
       ? '온라인 · 서버 연결됨'
       : connection === 'connecting'
         ? '서버 연결 중…'
         : connection === 'reconnecting'
           ? '재접속 중…'
-          : '오프라인 · 서버 미연결';
-  const connectionColor =
-    connection === 'connected' ? colors.accent : connection === 'idle' ? colors.textDim : colors.warning;
+          : '오프라인 · 서버 미연결'
+    : '오프라인 모드 · 서버 미설정';
+  const connectionColor = !serverConfigured
+    ? colors.textDim
+    : connection === 'connected'
+      ? colors.accent
+      : connection === 'idle'
+        ? colors.textDim
+        : colors.warning;
 
   const run = async (key: string, action: () => Promise<void>) => {
     if (busy) return;
@@ -83,7 +92,11 @@ export function HomeScreen() {
                 {user ? user.nickname : '아직 연결 전'}
               </Text>
               <Text style={styles.userMeta} numberOfLines={1}>
-                {user ? `${user.isGuest ? '게스트 세션' : '계정'} · ${shortId(user.userId)}` : '매칭을 누르면 게스트 세션이 자동 발급됩니다'}
+                {user
+                  ? `${user.isGuest ? '게스트 세션' : '계정'} · ${shortId(user.userId)}`
+                  : serverConfigured
+                    ? '매칭을 누르면 게스트 세션이 자동 발급됩니다'
+                    : '온라인 연결 시 게스트 세션이 자동 발급됩니다'}
               </Text>
             </View>
             <View style={styles.connBox}>
@@ -134,11 +147,23 @@ export function HomeScreen() {
 
         {connection === 'idle' ? (
           <View style={styles.offlineBanner}>
-            <Text style={styles.offlineTitle}>🌐 서버에 연결되지 않음</Text>
-            <Text style={styles.offlineText}>
-              일반/랭크 매칭을 누르면 자동으로 연결을 시도합니다. 인터넷 없이도 아래 “혼자 연습 (AI 3명)”으로 바로
-              플레이할 수 있어요.
-            </Text>
+            {serverConfigured ? (
+              <>
+                <Text style={styles.offlineTitle}>🌐 서버에 연결되지 않음</Text>
+                <Text style={styles.offlineText}>
+                  일반/랭크 매칭을 누르면 자동으로 연결을 시도합니다. 인터넷 없이도 아래 “혼자 연습 (AI 3명)”으로 바로
+                  플레이할 수 있어요.
+                </Text>
+              </>
+            ) : (
+              <>
+                <Text style={styles.offlineTitle}>🎯 혼자 연습(AI 3명)으로 바로 플레이 가능</Text>
+                <Text style={styles.offlineText}>
+                  온라인 멀티플레이는 서버 주소 연결 후 이용할 수 있어요. 지금은 아래 “혼자 연습 (AI 3명)”으로 AI
+                  3명과 바로 한 판을 즐길 수 있습니다. 서버 주소는 설정 → 서버 주소에서 입력합니다.
+                </Text>
+              </>
+            )}
           </View>
         ) : null}
 
@@ -207,11 +232,17 @@ export function HomeScreen() {
         </View>
         <Text style={styles.buttonSub}>6자리 영문/숫자 코드로 친구의 방에 들어갑니다.</Text>
 
+        {/* 룰 요약 (접이식 퀵 가이드) */}
+        <View style={styles.rulesSpacer} />
+        <RuleSummaryCard />
+
         <View style={styles.footerInfo}>
           <Text style={styles.footerText}>
             v{BRAND.version} · 룰셋 {BRAND.ruleset} · 저장소 {state.storageKind}
           </Text>
-          <Text style={styles.footerText}>서버 주소: {settings.serverUrl}</Text>
+          <Text style={styles.footerText}>
+            서버 주소: {serverConfigured ? settings.serverUrl : '미설정 (오프라인 연습만 가능)'}
+          </Text>
         </View>
       </ScrollView>
 
@@ -444,6 +475,9 @@ const styles = StyleSheet.create({
   },
   joinButton: {
     minWidth: 96,
+  },
+  rulesSpacer: {
+    height: spacing.md,
   },
   footerInfo: {
     marginTop: spacing.xl,

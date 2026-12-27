@@ -1,0 +1,89 @@
+# =============================================================================
+# 트릭포(TrickFour) 웹 빌드 검증 워크플로 (CI) — 템플릿
+#
+# ⚠ 이 파일은 .github/ci/deploy-web.yml 템플릿입니다.
+#   GitHub Actions에서 실행하려면 GitHub 웹에서 같은 내용을 .github/workflows/deploy-web.yml 로
+#   추가(또는 workflows 쓰기 권한이 있는 계정에서 git mv)하세요.
+#   (Pickle GitHub 연결은 workflows 권한이 없어 .github/workflows/ 경로를 직접 push할 수 없습니다.)
+#
+# - push / pull_request / 수동 실행 시 타입체크 → 전체 테스트 → 빌드 → Expo 웹 export를 검증한다.
+# - 성공하면 apps/mobile/dist 정적 산출물을 아티팩트(trickfour-web)로 올려 내려받아 확인할 수 있다.
+# - 실제 공개 호스팅은 Vercel / Cloudflare Pages / Netlify 가 GitHub 저장소를 직접 연결해 자동 배포한다
+#   (저장소 루트의 vercel.json · netlify.toml · apps/mobile/public/_redirects 사용, docs/WEB_DEPLOY.md 참고).
+# =============================================================================
+name: Web Build (deploy-web)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: web-build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  web-build:
+    name: Typecheck · Test · Build · Export web
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Build (game-engine + server)
+        run: npm run build
+
+      - name: Export mobile web (Expo)
+        env:
+          NODE_OPTIONS: --max-old-space-size=1024
+          EXPO_NO_TELEMETRY: "1"
+        run: npm run export:mobile:web
+
+      - name: Verify web artifacts (index.html · manifest.json · favicon.ico · _redirects · JS bundle)
+        run: |
+          set -euo pipefail
+          DIST=apps/mobile/dist
+          test -f "$DIST/index.html"
+          test -f "$DIST/manifest.json"
+          test -f "$DIST/favicon.ico"
+          test -f "$DIST/_redirects"
+          test -f "$DIST/icons/icon-192.png"
+          test -f "$DIST/icons/icon-512.png"
+          test -f "$DIST/icons/apple-touch-icon.png"
+          ls "$DIST"/_expo/static/js/web/*.js >/dev/null
+          grep -q 'rel="manifest"' "$DIST/index.html"
+          grep -q 'lang="ko"' "$DIST/index.html"
+          grep -q '"short_name": "트릭포"' "$DIST/manifest.json"
+          grep -q '"display": "standalone"' "$DIST/manifest.json"
+          echo "웹 산출물 확인 완료:"
+          find "$DIST" -maxdepth 3 -type f | sort
+
+      - name: Upload web build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: trickfour-web
+          path: apps/mobile/dist
+          if-no-files-found: error
+          retention-days: 14

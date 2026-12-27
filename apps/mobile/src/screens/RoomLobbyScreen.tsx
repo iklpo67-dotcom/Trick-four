@@ -227,6 +227,10 @@ export function RoomLobbyScreen() {
           <Text style={styles.helpText}>• 빈 자리는 AI 봇으로 채울 수 있고, 시작 후 봇이 대신 플레이합니다.</Text>
           <Text style={styles.helpText}>• 게임 중 연결이 끊기면 30초 뒤 AI 봇이 대리하고, 다시 접속하면 즉시 제어권을 돌려받습니다.</Text>
           <Text style={styles.helpText}>• 진행 중 방에서 나가면 탈주로 기록됩니다.</Text>
+          <Text style={styles.helpText}>
+            • 그랜드·스몰 콜, 특수패 4종(참새·개·봉황·용), 폭탄·원투 규칙은 홈 화면의 “룰 요약”에서 한눈에 볼 수
+            있습니다.
+          </Text>
         </View>
       </ScrollView>
     </View>

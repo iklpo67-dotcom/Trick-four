@@ -46,9 +46,15 @@
       "bundler": "metro",
       "output": "single",
       "favicon": "./assets/favicon.png",
-      "name": "트릭포 TrickFour",
+      "name": "트릭포",
+      "shortName": "트릭포",
+      "lang": "ko",
+      "description": "4인 2:2 팀 카드게임 트릭포 — AI 3명 연습, 친선 방, 랜덤 매칭, 랭킹전",
       "themeColor": "#12233D",
-      "backgroundColor": "#0A1F1A"
+      "backgroundColor": "#12233D",
+      "display": "standalone",
+      "startUrl": "/",
+      "orientation": "portrait"
     }
   }
 }

@@ -147,6 +147,22 @@ describe('테마 — 자체 문양/특수패 표현', () => {
     expect(suits.map((s) => s.label).sort()).toEqual(['구름', '달', '별', '해']);
   });
 
+  it('4문양 색은 카드 면과 WCAG AA(4.5:1) 이상 대비를 가진다', () => {
+    const luminance = (hex: string) => {
+      const value = hex.replace('#', '');
+      const channels = [0, 2, 4].map((i) => parseInt(value.slice(i, i + 2), 16) / 255);
+      const [r, g, b] = channels.map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+    };
+    const contrast = (a: string, b: string) => {
+      const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+      return (hi! + 0.05) / (lo! + 0.05);
+    };
+    for (const suit of Object.values(SUIT_THEME)) {
+      expect(contrast(suit.color, colors.cardFace)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
   it('특수패 4종 라벨과 점수 표시', () => {
     expect(SPECIAL_THEME.MAHJONG.label).toContain('참새');
     expect(SPECIAL_THEME.DOG.short).toBe('개');

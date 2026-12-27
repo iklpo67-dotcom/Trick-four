@@ -11,6 +11,7 @@ import { createMatch, getPlayerView, makeNormalCard, makeSpecialCard } from '@tr
 
 import { HandFan } from '../src/components/HandFan';
 import { PlayingCard } from '../src/components/PlayingCard';
+import { RuleSummaryCard, RuleSummaryList } from '../src/components/RuleSummary';
 import { ScoreHeader } from '../src/components/ScoreHeader';
 import { SeatBadge } from '../src/components/SeatBadge';
 import { TrickArea } from '../src/components/TrickArea';
@@ -187,5 +188,25 @@ describe('TrickArea 렌더 스모크', () => {
     expect(html).toMatch(/나|AI 달|AI 별|AI 구름/);
     // 아직 쓰지 않은 변수 경고 방지용 (playableCardIds도 뷰 렌더 경로에서 사용됨을 확인)
     expect(playableCardIds(getViewLegalPlays(view))).toBeInstanceOf(Set);
+  });
+});
+
+describe('RuleSummary 렌더 스모크', () => {
+  it('RuleSummaryList는 그랜드·스몰 콜 · 특수패 4종 · 폭탄 · 원투를 렌더한다', () => {
+    const html = renderToStaticMarkup(<RuleSummaryList />);
+    expect(html).toContain('그랜드 콜');
+    expect(html).toContain('스몰 콜');
+    expect(html).toContain('참새');
+    expect(html).toContain('봉황');
+    expect(html).toContain('포카드');
+    expect(html).toContain('원투');
+  });
+
+  it('RuleSummaryCard는 기본 접힘 상태로 제목·키워드만 보여 준다', () => {
+    const html = renderToStaticMarkup(<RuleSummaryCard />);
+    expect(html).toContain('30초 퀵 가이드');
+    expect(html).toContain('펼치기');
+    expect(html).not.toContain('🎴 구성 · 목표');
+    expect(html).not.toContain('그랜드 콜:');
   });
 });

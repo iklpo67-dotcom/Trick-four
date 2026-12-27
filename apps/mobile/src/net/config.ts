@@ -69,3 +69,61 @@ export function configuredServerUrl(): string | null {
   const value = typeof process !== 'undefined' ? process.env?.EXPO_PUBLIC_SERVER_URL : undefined;
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
 }
+
+/** 웹 배포판에서 온라인 서버가 아직 연결되지 않았을 때의 공통 안내 */
+export const WEB_PRACTICE_NOTICE =
+  '온라인 멀티플레이는 서버 주소를 연결한 뒤 이용할 수 있어요. 지금은 “혼자 연습(AI 3명)”으로 바로 플레이할 수 있습니다.';
+
+/** 서버 미설정 웹 배포판의 리더보드 안내 */
+export const WEB_LEADERBOARD_NOTICE = '온라인 랭킹은 서버 주소를 연결한 뒤 이용할 수 있어요.';
+
+/** 서버 주소가 설정되어 있는지 (빈 문자열 = 미설정) */
+export function hasServerUrl(serverUrl: string | null | undefined): boolean {
+  return typeof serverUrl === 'string' && serverUrl.trim().length > 0;
+}
+
+/**
+ * 로컬 개발 호스트인지 판별한다.
+ * localhost/127.0.0.1/::1/0.0.0.0/.local(개발 PC)만 true — Vercel·Cloudflare·Netlify 같은 배포 도메인은 false.
+ */
+export function isLocalDevHostname(hostname: string | null | undefined): boolean {
+  if (!hostname) return true;
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (host.length === 0) return true;
+  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  if (host === '::1' || host === '0.0.0.0' || host === '10.0.2.2') return true;
+  if (host.startsWith('127.')) return true;
+  if (host.endsWith('.local')) return true;
+  return false;
+}
+
+/** 웹에서 현재 접속 중인 호스트 이름 (SSR·단위 테스트 환경에서는 null) */
+export function currentWebHostname(): string | null {
+  try {
+    const loc = (globalThis as { location?: { hostname?: string } }).location;
+    return typeof loc?.hostname === 'string' ? loc.hostname : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 앱 시작 시 초기 서버 주소.
+ * - 빌드 환경변수(EXPO_PUBLIC_SERVER_URL)가 있으면 항상 우선한다.
+ * - 웹을 localhost가 아닌 배포 도메인에서 열었고 환경변수도 없으면 ''(서버 미설정)로 두어,
+ *   홈 화면이 localhost:2567 연결 실패 대신 “혼자 연습(AI 3명) 바로 가능 + 온라인은 서버 연결 후” 안내를 보여 준다.
+ * - 그 외에는 플랫폼 기본값(Android 에뮬레이터 10.0.2.2 / iOS·웹 localhost).
+ */
+export function initialServerUrl(
+  platformOS: string,
+  configuredUrl?: string | null,
+  hostname?: string | null,
+): string {
+  if (configuredUrl !== undefined && configuredUrl !== null && configuredUrl.trim().length > 0) {
+    return defaultServerUrl(platformOS, configuredUrl);
+  }
+  if (platformOS === 'web' && hostname !== undefined && hostname !== null && !isLocalDevHostname(hostname)) {
+    return '';
+  }
+  return defaultServerUrl(platformOS, null);
+}

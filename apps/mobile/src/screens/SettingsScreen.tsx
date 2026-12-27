@@ -6,67 +6,17 @@ import { BottomNav } from '../components/BottomNav';
 import { Button } from '../components/Button';
 import { LegalSheet } from '../components/LegalSheet';
 import { ModalSheet } from '../components/ModalSheet';
+import { RuleSummaryList } from '../components/RuleSummary';
 import { LEGAL_DOCUMENTS, LEGAL_DOCUMENT_ORDER, type LegalDocumentKey } from '../legal/documents';
 import { appController } from '../state/appController';
 import { useAppState } from '../state/useAppStore';
 import { BRAND, colors, font, radius, spacing } from '../theme';
-import { maskedWsUrl } from '../net/config';
+import { hasServerUrl, maskedWsUrl } from '../net/config';
 
 const SERVER_PRESETS: readonly { label: string; url: string; hint: string }[] = [
   { label: 'Android 에뮬레이터', url: 'http://10.0.2.2:2567', hint: 'PC의 localhost:2567' },
   { label: 'iOS 시뮬레이터 / 웹', url: 'http://localhost:2567', hint: '같은 기기에서 실행' },
   { label: '실기기 (LAN IP 예시)', url: 'http://192.168.0.10:2567', hint: 'PC의 실제 LAN IP로 바꿔 입력' },
-];
-
-const RULE_SUMMARY: readonly { title: string; lines: readonly string[] }[] = [
-  {
-    title: '🎴 구성',
-    lines: [
-      '56장 = 해·달·별·구름 4문양 × 2~A (52장) + 특수패 4장(참새·개·봉황·용)',
-      '4명 2:2 팀전 — 마주보는 좌석이 같은 팀, 목표 1000점',
-      '카드 점수: 5 = +5, 10 · K = +10, 용 = +25, 봉황 = −25 (덱 합계 100점)',
-    ],
-  },
-  {
-    title: '📣 콜',
-    lines: [
-      '그랜드 콜: 8장 배분 직후 선언, 첫 아웃이면 +200 / 아니면 −200',
-      '스몰 콜: 교환 후 ~ 첫 카드를 내기 전까지 선언, 첫 아웃이면 +100 / 아니면 −100',
-      '그랜드와 스몰은 동시에 선언할 수 없습니다.',
-    ],
-  },
-  {
-    title: '🔁 카드 교환',
-    lines: [
-      '6장을 더 받아 14장이 되면 왼쪽(이전)·팀원·오른쪽(다음)에게 각 1장을 동시에 교환',
-      '4명 모두 제출해야 카드가 이동합니다.',
-    ],
-  },
-  {
-    title: '🃏 족보',
-    lines: [
-      '싱글 · 페어 · 트리플 · 풀하우스 · 연속 페어(계단) · 스트레이트(5장 이상)',
-      '폭탄: 포카드, 같은 문양 5장 이상 연속(스트레이트 플러시) — 어떤 비폭탄도 이깁니다',
-      '차례가 아니어도 폭탄으로 끼어들 수 있습니다(오프턴 폭탄).',
-    ],
-  },
-  {
-    title: '✨ 특수패',
-    lines: [
-      '참새(마작): 단일 1 또는 스트레이트 1 — 낼 때 소원 랭크(2~A)를 선언할 수 있음',
-      '개: 리드로만 — 즉시 트릭 종료, 파트너가 다음 리드',
-      '봉황: 조합에서는 와일드(2~A 한 장 대체), 단일로는 직전 카드 +0.5 (용은 못 이김)',
-      '용: 단일 최강(15) — 이긴 트릭은 상대 팀 한 명에게 양도, 봉황은 못 이김',
-    ],
-  },
-  {
-    title: '🏁 라운드 종료',
-    lines: [
-      '3명이 아웃하면 종료 — 꼴찌의 남은 손패는 상대 팀, 꼴찌가 모은 트릭은 첫 아웃 팀에 귀속',
-      '같은 팀이 1·2등으로 아웃(더블 승리)하면 즉시 종료, 200점 고정',
-      '소원은 이행될 때까지 유지되고, 이행할 수 있는 차례 플레이어는 패스할 수 없습니다.',
-    ],
-  },
 ];
 
 /** 설정 — 서버 주소, 진동/효과 옵션, 룰 요약, 계정 삭제 안내/로컬 데이터 삭제 */
@@ -161,10 +111,11 @@ export function SettingsScreen() {
 
         {/* 서버 주소 */}
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>🌐 서버 주소 (개발용)</Text>
+          <Text style={styles.cardTitle}>🌐 서버 주소 (온라인 멀티플레이)</Text>
           <Text style={styles.cardDesc}>
-            Android 에뮬레이터는 10.0.2.2, iOS 시뮬레이터/웹은 localhost, 실기기(Expo Go)는 PC의 LAN IP를 사용합니다.
-            PC에서 먼저 `npm run dev:server`로 서버를 실행하세요.
+            {hasServerUrl(settings.serverUrl)
+              ? 'Android 에뮬레이터는 10.0.2.2, iOS 시뮬레이터/웹은 localhost, 실기기(Expo Go)는 PC의 LAN IP를 사용합니다. PC에서 먼저 `npm run dev:server`로 서버를 실행하세요.'
+              : '지금은 서버 주소가 설정되지 않아 오프라인 연습만 가능합니다. 온라인 멀티플레이·랭킹전을 쓰려면 게임 서버 주소(예: https://trickfour-server.fly.dev)를 입력하고 주소 저장을 누르세요. “혼자 연습(AI 3명)”은 지금도 바로 플레이할 수 있습니다.'}
           </Text>
           <TextInput
             value={serverInput}
@@ -313,18 +264,7 @@ export function SettingsScreen() {
           <Text style={styles.cardDesc}>
             자체 룰셋 {BRAND.ruleset} — 전체 규칙 문서는 저장소의 docs/RULES.md에 있습니다.
           </Text>
-          {rulesOpen
-            ? RULE_SUMMARY.map((section) => (
-                <View key={section.title} style={styles.ruleSection}>
-                  <Text style={styles.ruleTitle}>{section.title}</Text>
-                  {section.lines.map((line) => (
-                    <Text key={line} style={styles.ruleLine}>
-                      • {line}
-                    </Text>
-                  ))}
-                </View>
-              ))
-            : null}
+          {rulesOpen ? <RuleSummaryList /> : null}
         </View>
 
         {/* 약관·정책 */}
@@ -550,24 +490,6 @@ const styles = StyleSheet.create({
     color: colors.gold,
     fontSize: font.xs,
     fontWeight: '800',
-  },
-  ruleSection: {
-    backgroundColor: colors.surfaceAlt,
-    borderRadius: radius.md,
-    padding: spacing.sm + 2,
-    gap: 3,
-    marginTop: spacing.xs,
-  },
-  ruleTitle: {
-    color: colors.goldSoft,
-    fontSize: font.xs,
-    fontWeight: '900',
-    marginBottom: 2,
-  },
-  ruleLine: {
-    color: colors.textMuted,
-    fontSize: font.xxs,
-    lineHeight: 17,
   },
   footer: {
     alignItems: 'center',

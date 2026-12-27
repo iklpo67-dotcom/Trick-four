@@ -100,12 +100,16 @@ export interface SuitTheme {
   tint: string;
 }
 
-/** 자체 문양 4종 — 색 · 기호 · 라벨을 함께 사용 */
+/**
+ * 자체 문양 4종 — 색 · 기호 · 라벨을 함께 사용.
+ * 빠른 플레이 중에도 한눈에 구분되도록 색 대비를 강화했다(카드 면 #F8F5EA 기준 WCAG AA 4.5:1 이상).
+ * - 해: 선명한 레드/코랄 · 달: 선명한 딥블루 · 별: 선명한 에메랄드 그린 · 구름: 다크 슬레이트
+ */
 export const SUIT_THEME: Readonly<Record<Suit, SuitTheme>> = {
-  SUN: { label: SUIT_LABELS_KO.SUN, symbol: '☀', color: '#D97706', tint: '#FEF3C7' },
-  MOON: { label: SUIT_LABELS_KO.MOON, symbol: '☾', color: '#4F6BED', tint: '#E0E7FF' },
-  STAR: { label: SUIT_LABELS_KO.STAR, symbol: '★', color: '#9333EA', tint: '#F3E8FF' },
-  CLOUD: { label: SUIT_LABELS_KO.CLOUD, symbol: '☁', color: '#0F766E', tint: '#CCFBF1' },
+  SUN: { label: SUIT_LABELS_KO.SUN, symbol: '☀', color: '#D62828', tint: '#FDE2E1' },
+  MOON: { label: SUIT_LABELS_KO.MOON, symbol: '☾', color: '#1D4ED8', tint: '#DBEAFE' },
+  STAR: { label: SUIT_LABELS_KO.STAR, symbol: '★', color: '#047857', tint: '#D1FAE5' },
+  CLOUD: { label: SUIT_LABELS_KO.CLOUD, symbol: '☁', color: '#334155', tint: '#E2E8F0' },
 };
 
 export interface SpecialTheme {
