@@ -122,6 +122,66 @@ describe('ClanScreen / LeagueScreen — 체험 모드 흐름 렌더', () => {
     expect(html).toContain('길현(나) 팀');
   });
 
+  it('진행 중 화면(6단계): 자동 매칭·개인 승점·도감·규정/포스트시즌 카드와 자동 매칭 경기 결과 입력 버튼', async () => {
+    appController.startClanDemo();
+    const leagueId = appController.store.getState().clan.detail!.leagues[0]!.id;
+    await appController.openLeague(leagueId);
+    await appController.setLeagueCaptain(DEMO_ME_ID, true);
+    await appController.setLeagueCaptain('demo-m2', true);
+    await appController.setLeagueCaptain('demo-m3', true);
+    await appController.startLeagueDraft();
+    let league = appController.store.getState().clan.league!;
+    let guard = 0;
+    while (league.status === 'DRAFTING') {
+      await appController.draftLeaguePick(league.draft.pool[0]!.userId);
+      league = appController.store.getState().clan.league!;
+      guard += 1;
+      if (guard > 20) throw new Error('draft runaway');
+    }
+
+    let html = renderToStaticMarkup(<LeagueScreen />);
+    expect(html).toContain('🤝 자동 2:2 페어 매칭');
+    expect(html).toContain('혼자 대기');
+    expect(html).toContain('2인 페어 대기');
+    expect(html).toContain('도감 경기 태그');
+    expect(html).toContain('선대기 기준 15분');
+    expect(html).toContain('내 개인 판수');
+    expect(html).toContain('/80판');
+    expect(html).toContain('도감 진행도');
+    expect(html).toContain('오늘 깐부(파트너) 잔여 횟수');
+    expect(html).toContain('/2회');
+    expect(html).toContain('현재 선대기 큐 현황');
+    expect(html).toContain('🏅 개인 승점·도감 현황');
+    expect(html).toContain('조별 규정 승점 합산');
+    expect(html).toContain('📜 규정');
+    expect(html).toContain('포스트시즌');
+    expect(html).toContain('포스트시즌 자동 포맷 · 참가 8명');
+    expect(html).toContain('커스텀/모집 중 안내');
+    expect(html).toContain('도감 완성 +10점');
+    expect(html).toContain('패교 중 선스티 금지');
+    expect(html).toContain('욕설 / 사칭 / 화공(화력 공격)·마이크 / 개인톡 깐부 금지');
+
+    const joined = await appController.joinLeagueQueue({ mode: 'solo', isDexMatch: true });
+    expect(joined).toBe(true);
+    html = renderToStaticMarkup(<LeagueScreen />);
+    expect(html).toContain('자동 매칭으로 성사된 경기 (1)');
+    expect(html).toContain('도감');
+    expect(html).toContain('결과 입력');
+    expect(html).toContain('길현(나)');
+  });
+
+  it('ClanScreen 명예의 전당: 체험 모드 예시 기록(회차·우승 조·조장·MVP·승점왕·조원·기록일)과 등록 버튼', () => {
+    appController.startClanDemo();
+    const html = renderToStaticMarkup(<ClanScreen />);
+    expect(html).toContain('🏆 명예의 전당 (2)');
+    expect(html).toContain('34회 · 계전기 조');
+    expect(html).toContain('우승 조장 · 계전기박사');
+    expect(html).toContain('MVP · 배선장인 · 승점왕 · 길현(나) (39점)');
+    expect(html).toContain('조원 · 계전기박사 · 배선장인 · 길현(나)');
+    expect(html).toContain('기록일');
+    expect(html).toContain('명예의 전당 등록');
+  });
+
   it('진행 중 화면: 순위표·대진표·결과 입력·새 클랜원 추가 비허용 → 허용 토글', async () => {
     appController.startClanDemo();
     const leagueId = appController.store.getState().clan.detail!.leagues[0]!.id;

@@ -108,6 +108,7 @@
      1. [`apps/server/sql/001_init.sql`](../apps/server/sql/001_init.sql)
      2. [`apps/server/sql/002_leaderboard_and_account.sql`](../apps/server/sql/002_leaderboard_and_account.sql)
      3. [`apps/server/sql/003_clans_and_leagues.sql`](../apps/server/sql/003_clans_and_leagues.sql) — 5단계 클랜·내전 리그 9개 테이블(팀당 인원 상한 없음 · 팀 수 2 이상 자유 · `allow_mid_league_join` 기본 false) · RLS · 계정 삭제 처리 안내
+     4. [`apps/server/sql/004_league_rules_and_hall_of_fame.sql`](../apps/server/sql/004_league_rules_and_hall_of_fame.sql) — 6단계 리그 규정(`rules_json`), 자동 매칭·판정 컬럼(`is_dex_match`, `status_type`, `started_at`, `source`, `team_a_player_ids`/`team_b_player_ids`, `abandoned_team_id`, `disaster_score_diff`), `partner_pair_logs`(깐부 하루 제한 로그), `clan_hall_of_fame`(명예의 전당) · RLS
    - 값 확보: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`(서버 전용, 절대 앱/저장소에 노출 금지), `SUPABASE_JWT_SECRET`
 2. **게임 서버 배포 (Fly.io 또는 Render)**
    - `docs/DEPLOY.md` 4장(Fly.io) 또는 5장(Render) 그대로 진행 → 시크릿 등록 → 배포.
@@ -124,7 +125,10 @@
 
    > Expo는 `EXPO_PUBLIC_` 환경변수를 **빌드 시점**에 번들에 넣습니다. 값을 추가·변경한 뒤에는 반드시 **재배포**해야 반영됩니다.
 4. **동작 확인**: 홈의 **일반 랜덤 매칭 / 랭크 랜덤 매칭 / 친선 방**이 연결되고, **랭킹/전적** 탭에서 리더보드가 보입니다.
-   - **클랜** 탭(하단 4개 탭 중 🛡️)에서 클랜 생성 → 초대 코드 공유 → 가입 승인 → 내전 리그(기간·팀 수 2 이상 자유·스네이크 드래프트·진행 중 새 클랜원 추가 허용 여부)를 생성·진행합니다. 서버가 아직 연결되지 않았을 때도 클랜 탭의 **클랜·드래프트 체험 모드**로 전체 흐름을 바로 체험할 수 있습니다.
+   - **클랜** 탭(하단 4개 탭 중 🛡️)에서 클랜 생성 → 초대 코드 공유 → 가입 승인 → 내전 리그(기간·팀 수 2 이상 자유·스네이크 드래프트·진행 중 새 클랜원 추가 허용 여부·6단계 규정)를 생성·진행합니다. 서버가 아직 연결되지 않았을 때도 클랜 탭의 **클랜·드래프트 체험 모드**로 전체 흐름을 바로 체험할 수 있습니다.
+   - **리그 화면(6단계)**: 진행 중이면 **🤝 자동 2:2 페어 매칭**에서 혼자 대기/2인 페어 대기·도감 경기 태그를 선택하고 선대기 큐 현황·남은 개인 판수·오늘 깐부 잔여 횟수를 확인합니다. **🏅 개인 승점·도감 현황**, **📜 규정 & 포스트시즌** 카드에서 자동 계산된 승점·포스트시즌 포맷·운영진 규정을 보고, 클랜장/부클랜장은 **규정 수정**으로 규칙을 바꿀 수 있습니다.
+   - **명예의 전당**: 클랜 화면 아래 **🏆 명예의 전당**에서 회차별 우승 조/조장·MVP·승점왕·조원 명단을 조회하고 관리자가 등록합니다. 체험 모드에는 예시 기록 2건이 들어 있습니다.
+   - **SQL 004**를 적용하지 않으면 6단계 컬럼·테이블(`rules_json`, `partner_pair_logs`, `clan_hall_of_fame`)이 DB에 없습니다. 온라인 배포 시 001→002→003→004 순서로 반드시 적용하세요.
    - `/health` 응답의 `clanStore`(`kind`, `clans`, `leagues`)로 클랜 저장소 상태를 확인합니다. 서버 환경변수 `CLAN_STORE_PATH` 를 지정하면 클랜·리그가 JSON 파일에 영속화됩니다(로컬 실행용).
 
 **재빌드 없이 서버 주소만 바꾸고 싶을 때**: 배포된 앱 → **설정 → 서버 주소** 에 `https://...` 입력 → **연결 테스트** → **주소 저장**. (브라우저 `localStorage` 에 기기별로 저장됩니다.)
@@ -164,7 +168,10 @@
 - [ ] 홈 화면에 추가 후 standalone 창으로 실행됨
 - [ ] (온라인 설정 시) 설정 → 서버 주소 → **연결 테스트** 성공, 랭킹 탭 리더보드 로드
 - [ ] 클랜 탭 → (서버 미설정 시) “클랜·드래프트 체험 모드 시작” → 조장 3명 지정 → 드래프트 → 결과 입력 → 순위표 확인
+- [ ] 리그 진행 중 화면(체험 모드 포함)에서 **🤝 자동 2:2 페어 매칭** → 혼자 대기 시작 → 자동 매칭 경기 생성 → 결과 입력 → **🏅 개인 승점·도감 현황**·**📜 규정 & 포스트시즌** 카드 갱신 확인
+- [ ] 클랜 화면 **🏆 명예의 전당**에 체험 예시 2건이 보이고, 관리자 **명예의 전당 등록** 모달로 1건 추가되는지 확인
 - [ ] (온라인 설정 시) 클랜 탭에서 클랜 생성/초대 코드 가입/리그 생성이 동작하고, `/health` 의 `clanStore` 가 `json` 또는 `supabase` 로 표시됨
+- [ ] (온라인 설정 시) `004_league_rules_and_hall_of_fame.sql` 적용 후 `POST /leagues/:id/queue/join`·`GET /clans/:id/hall-of-fame` 이 정상 동작함
 
 ---
 

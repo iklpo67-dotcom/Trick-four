@@ -176,6 +176,26 @@ const viewForSeat0 = getPlayerView(state, 0);
 
 ---
 
+## 6단계: 리그 자동 매칭·규정 엔진 (요약)
+
+5단계의 클랜·드래프트 리그 위에 실제 35~39회 내전 운영 규정을 자동화했습니다.
+
+- **공용 엔진 (`packages/game-engine/src/clanLeague.ts`)**
+  - `LeagueRules` 기본값: 승 +3 / 무 +1 / 패 -1, 도감 완성 +10(탈주·강퇴 인원 제외 시 +7), 10경기 마일스톤 +3, 깐부 하루 2회(KST 00:00 리셋), 개인 최대 80판, 선대기 15분, 재난/버그 무효 기준 500점
+  - `calculateLeaguePlayerPoints`: 기본 승패점 + 도감 진행도·보너스 + 마일스톤 + 깐부 반복 페널티(승 -8 / 패 -5) + 최대 판수 초과 페널티(-10) 자동 합산
+  - `getPostseasonFormat`: 19명+ 9판 5선 / 17~18명 9판 5선+에결 / 15~16명 7판 4선 / 13~14명 7판 4선+에결 / 13명 미만 커스텀·모집 안내
+  - `draftLastRoundStartTeamIndex`(예: 4조에서 마지막 픽은 3조부터), `endsAt` 이전 시작 경기(`startedAt <= endsAt`) 인정, `resolveLeagueMatch`(일반/탈주 몰수/재난 무효), `HallOfFameEntry`
+- **서버 (`apps/server/src/clans/leagueQueue.ts` + REST API)**
+  - `POST /leagues/:leagueId/queue/join` (`mode: solo|pair`, `partnerId?`, `isDexMatch?`), `POST /leagues/:leagueId/queue/leave`, `GET /leagues/:leagueId/queue`
+  - 매칭 성사 시 2:2 게임 방(`TableRoom`)을 자동 생성하고, 경기 종료 정산 시 결과를 리그에 자동 기록해 순위표·개인/조별 승점·도감을 갱신
+  - `POST /leagues/:leagueId/matches/:matchId/resolve` (일반/탈주/재난 판정), `GET|POST /clans/:id/hall-of-fame`
+- **모바일 (`apps/mobile`)**
+  - 리그 화면: 자동 매칭(혼자/2인 페어·도감 태그·남은 판수·오늘 깐부 잔여 횟수·선대기 큐 현황), 개인 승점·도감 랭킹, 조별 규정 승점, 규정·포스트시즌·운영진 규정 카드, 규정 수정 모달
+  - 클랜 화면: 명예의 전당 조회·등록 모달. 서버 없는 체험 모드에서도 자동 매칭·깐부 제한·최대 판수·도감·재난/탈주 판정·명예의 전당 시뮬레이션 가능
+- **SQL 마이그레이션**: [`apps/server/sql/004_league_rules_and_hall_of_fame.sql`](apps/server/sql/004_league_rules_and_hall_of_fame.sql) — `clan_leagues.rules_json`, 매치 `is_dex_match`/`status_type`/`started_at`, `partner_pair_logs`, `clan_hall_of_fame` 테이블 및 RLS
+
+---
+
 ## 아키텍처 문서 안내 (`docs/ARCHITECTURE.md`)
 
 1. 개요와 목표 · 2. 확정 브랜딩/식별자 · 3. 모노레포 구조
@@ -198,6 +218,7 @@ const viewForSeat0 = getPlayerView(state, 0);
 | **3단계** | Expo 모바일 UI 프로토타입 — 홈/매칭/친선 방/게임 테이블/랭킹/설정, 오프라인 AI 연습, WebSocket 클라이언트, 자체 문양 테마, 자동 검증(모바일 74 테스트·웹 번들) | ✅ 프로토타입 완료 ([`apps/mobile/README.md`](apps/mobile/README.md)) |
 | **4단계** | 배포·실 DB·스토어 준비 — `SupabaseMatchStore`(REST/RPC finalize_match·get_leaderboard·delete_account), `GET /leaderboard` 닉네임, `DELETE /account`, 앱 리더보드 닉네임·계정 삭제 서버 연동·약관/개인정보/라이선스 시트, Dockerfile·render.yaml·fly.toml·DEPLOY.md, 자체 아이콘/스플래시/파비콘·eas.json(1.0.0), 개인정보처리방침·이용약관·스토어 문서 | ✅ 코드·에셋·설정·가이드 완료 (외부 계정·배포·제출은 사용자 작업) |
 | **5단계** | 클랜 시스템 + 조장 선정·스네이크 드래프트·기간제 내전 리그 — 클랜(초대 코드·공개/승인제·역할·공지), 리그 상태 머신·라운드 로빈 대진표·순위표, REST API·ClanStore·SQL(`003_clans_and_leagues.sql`), 모바일 클랜 탭·리그 화면, 서버 없는 체험 모드. 팀당 인원 상한 없음 · 팀 수 2 이상 자유 · 진행 중 새 클랜원 추가는 `allowMidLeagueJoin`(기본 false) | ✅ 완료 |
+| **6단계** | 리그 전용 자동 2:2 페어 매칭 + 실제 내전 규정 자동화 — 혼자/2인 페어 대기, 같은 조 상대 금지, FIFO 선대기(15분), 도감 경기 태그, 깐부 하루 2회(KST)·최대 판수 제한(차단/페널티), 개인·조별 포인트 자동 계산(도감 +10/+7·10경기 마일스톤 +3·초과 페널티), 탈주/재난 판정, 포스트시즌 자동 포맷, 명예의 전당, SQL(`004_league_rules_and_hall_of_fame.sql`), 모바일 리그/클랜 UI, 체험 모드 시뮬레이션 | ✅ 완료 |
 | **출시 후(선택)** | 시즌·관전/리플레이·친구·고급 봇·다국어, Supabase Auth(Apple/Google) 앱 연동, 사운드·애니메이션 | 🔜 |
 
 ---

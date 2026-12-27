@@ -20,6 +20,7 @@ import {
 } from '../net/config';
 import type { ClientAction, PublicUser } from '../net/protocol';
 import {
+  addHallOfFame as addHallOfFameApi,
   addLeagueTeamMember,
   completeClanLeague,
   createClan as createClanApi,
@@ -29,11 +30,15 @@ import {
   fetchClanDetail,
   fetchClanList,
   fetchLeague,
+  fetchLeagueQueue,
   joinClan as joinClanApi,
   joinLeague as joinLeagueApi,
+  joinLeagueQueue as joinLeagueQueueApi,
   leaveClan as leaveClanApi,
   leaveLeague as leaveLeagueApi,
+  leaveLeagueQueue as leaveLeagueQueueApi,
   recordLeagueMatch,
+  resolveLeagueMatch as resolveLeagueMatchApi,
   setLeagueCaptain,
   startLeagueDraft,
   updateClanMember as updateClanMemberApi,
@@ -41,11 +46,14 @@ import {
   updateLeagueSettings as updateLeagueSettingsApi,
 } from '../net/clanApi';
 import type {
+  AddHallOfFameRequest,
   ClanDetail,
   ClanRole,
   CreateClanRequest,
   CreateLeagueRequest,
+  JoinLeagueQueueRequest,
   LeagueDetail,
+  ResolveLeagueMatchRequest,
 } from '../net/clanProtocol';
 import {
   AccountDeleteError,
@@ -652,6 +660,7 @@ export class AppController {
     if (!demo) return;
     const detail = demo.clanDetail();
     const league = demo.activeLeagueDetail() ?? this.store.getState().clan.league;
+    const leagueQueue = league ? demo.leagueQueueSnapshot(league.id) : null;
     const summary = {
       id: detail.id,
       name: detail.name,
@@ -672,6 +681,8 @@ export class AppController {
       myRole: demo.myRole(),
       detail,
       league,
+      leagueQueue,
+      hallOfFame: detail.hallOfFame,
       ...extra,
     });
   }
@@ -736,6 +747,7 @@ export class AppController {
         myClanId: list.myClanId,
         myRole: list.myRole,
         detail,
+        hallOfFame: detail?.hallOfFame ?? [],
       });
     } catch (error) {
       this.clanState({ status: 'error', error: messageOf(error, '클랜 정보를 불러오지 못했습니다.') });
@@ -954,6 +966,12 @@ export class AppController {
       }
       this.clanState({ detail, myRole: detail.myRole, league });
       this.applyLeagueDetail(league);
+      try {
+        const queue = await fetchLeagueQueue(ctx.serverUrl, ctx.token, leagueId);
+        this.clanState({ leagueQueue: queue });
+      } catch {
+        this.clanState({ leagueQueue: null });
+      }
       this.store.setState({ route: 'league' });
     });
   }
@@ -972,6 +990,8 @@ export class AppController {
     await this.runClanAction('refreshLeague', async () => {
       const league = await fetchLeague(ctx.serverUrl, ctx.token, leagueId);
       this.applyLeagueDetail(league);
+      const queue = await fetchLeagueQueue(ctx.serverUrl, ctx.token, leagueId);
+      this.clanState({ leagueQueue: queue });
     });
   }
 
@@ -1171,6 +1191,189 @@ export class AppController {
   }
 
   // -------------------------------------------------------------------------
+  // -------------------------------------------------------------------------
+  // 6단계: 자동 2:2 매칭 · 판정 · 규정 수정 · 명예의 전당
+  // -------------------------------------------------------------------------
+
+  async joinLeagueQueue(input: JoinLeagueQueueRequest): Promise<boolean> {
+    const clanState = this.store.getState().clan;
+    if (clanState.mode === 'demo' && this.clanDemo) {
+      try {
+        const result = this.clanDemo.joinLeagueQueue(input);
+        this.syncDemoClan({ league: result.league, leagueQueue: result.queue });
+        if (result.matched.length > 0) {
+          const m = result.matched[0]!;
+          this.showNotice(`자동 매칭 성사! ${m.teamAName} vs ${m.teamBName}${m.isDexMatch ? ' · 도감 경기' : ''}`, 'success');
+        } else if (result.warnings.length > 0) {
+          this.showNotice(result.warnings[0]!, 'info');
+        } else {
+          this.showNotice('자동 매칭 대기열에 등록했습니다. 상대 조의 페어를 기다리는 중입니다.', 'success');
+        }
+        return true;
+      } catch (error) {
+        this.showNotice(messageOf(error, '자동 매칭 대기열에 등록하지 못했습니다.'), 'error');
+        return false;
+      }
+    }
+    const leagueId = clanState.league?.id;
+    if (!leagueId) return false;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return false;
+    const result = await this.runClanAction('queue:join', async () => {
+      const response = await joinLeagueQueueApi(ctx.serverUrl, ctx.token, leagueId, input);
+      this.applyLeagueDetail(response.league);
+      this.clanState({ leagueQueue: response.queue });
+      if (response.matched.length > 0) {
+        const m = response.matched[0]!;
+        this.showNotice(`자동 매칭 성사! ${m.teamAName} vs ${m.teamBName}${m.isDexMatch ? ' · 도감 경기' : ''}`, 'success');
+        if (response.warnings.length > 0) this.showNotice(response.warnings[0]!, 'info');
+      } else if (response.warnings.length > 0) {
+        this.showNotice(response.warnings[0]!, 'info');
+      } else {
+        this.showNotice('자동 매칭 대기열에 등록했습니다.', 'success');
+      }
+      return true;
+    });
+    return result === true;
+  }
+
+  async leaveLeagueQueue(): Promise<void> {
+    const clanState = this.store.getState().clan;
+    if (clanState.mode === 'demo' && this.clanDemo) {
+      try {
+        const result = this.clanDemo.leaveLeagueQueue();
+        this.syncDemoClan({ league: result.league, leagueQueue: result.queue });
+        this.showNotice('자동 매칭 대기열에서 나왔습니다.', 'info');
+      } catch (error) {
+        this.showNotice(messageOf(error, '자동 매칭 대기열에서 나오지 못했습니다.'), 'error');
+      }
+      return;
+    }
+    const leagueId = clanState.league?.id;
+    if (!leagueId) return;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return;
+    await this.runClanAction('queue:leave', async () => {
+      const response = await leaveLeagueQueueApi(ctx.serverUrl, ctx.token, leagueId);
+      this.applyLeagueDetail(response.league);
+      this.clanState({ leagueQueue: response.queue });
+      this.showNotice('자동 매칭 대기열에서 나왔습니다.', 'info');
+    });
+  }
+
+  async refreshLeagueQueue(): Promise<void> {
+    const clanState = this.store.getState().clan;
+    if (clanState.mode === 'demo' && this.clanDemo) {
+      this.syncDemoClan();
+      return;
+    }
+    const leagueId = clanState.league?.id;
+    if (!leagueId) return;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return;
+    await this.runClanAction('queue:refresh', async () => {
+      const queue = await fetchLeagueQueue(ctx.serverUrl, ctx.token, leagueId);
+      this.clanState({ leagueQueue: queue });
+    });
+  }
+
+  async resolveLeagueMatch(matchId: string, input: ResolveLeagueMatchRequest): Promise<boolean> {
+    const clanState = this.store.getState().clan;
+    if (clanState.mode === 'demo') {
+      const demo = this.clanDemo;
+      if (!demo) return false;
+      try {
+        const league = demo.resolveLeagueMatch(matchId, input);
+        this.syncDemoClan({ league });
+        this.showNotice('경기 판정을 반영했습니다.', 'success');
+        return true;
+      } catch (error) {
+        this.showNotice(messageOf(error, '경기 판정을 반영하지 못했습니다.'), 'error');
+        return false;
+      }
+    }
+    const leagueId = clanState.league?.id;
+    if (!leagueId) return false;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return false;
+    const result = await this.runClanAction(`resolve:${matchId}`, async () => {
+      const league = await resolveLeagueMatchApi(ctx.serverUrl, ctx.token, leagueId, matchId, input);
+      this.applyLeagueDetail(league);
+      this.showNotice('경기 판정을 반영했습니다.', 'success');
+      return true;
+    });
+    return result === true;
+  }
+
+  async updateLeagueSettings(patch: {
+    allowMidLeagueJoin?: boolean;
+    rules?: CreateLeagueRequest['rules'];
+    draftLastRoundStartTeamIndex?: number | null;
+    endsAt?: string | null;
+  }): Promise<void> {
+    const clanState = this.store.getState().clan;
+    if (clanState.mode === 'demo' && this.clanDemo) {
+      try {
+        const league = this.clanDemo.updateLeagueSettings(patch);
+        this.syncDemoClan({ league });
+        this.showNotice('리그 규정을 수정했습니다.', 'success');
+      } catch (error) {
+        this.showNotice(messageOf(error, '리그 규정을 수정하지 못했습니다.'), 'error');
+      }
+      return;
+    }
+    const leagueId = clanState.league?.id;
+    if (!leagueId) return;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return;
+    await this.runClanAction('settings:rules', async () => {
+      const league = await updateLeagueSettingsApi(ctx.serverUrl, ctx.token, leagueId, patch);
+      this.applyLeagueDetail(league);
+      this.showNotice('리그 규정을 수정했습니다.', 'success');
+    });
+  }
+
+  async addHallOfFame(input: AddHallOfFameRequest): Promise<boolean> {
+    const clanState = this.store.getState().clan;
+    if (clanState.mode === 'demo' && this.clanDemo) {
+      try {
+        const entries = this.clanDemo.addHallOfFame(input);
+        this.syncDemoClan({ hallOfFame: entries });
+        this.showNotice('명예의 전당에 등록했습니다.', 'success');
+        return true;
+      } catch (error) {
+        this.showNotice(messageOf(error, '명예의 전당에 등록하지 못했습니다.'), 'error');
+        return false;
+      }
+    }
+    const clanId = clanState.detail?.id ?? clanState.myClanId;
+    if (!clanId) return false;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return false;
+    const result = await this.runClanAction('hallOfFame:add', async () => {
+      const response = await addHallOfFameApi(ctx.serverUrl, ctx.token, clanId, input);
+      const currentDetail = this.store.getState().clan.detail;
+      this.clanState({
+        hallOfFame: response.entries,
+        ...(currentDetail ? { detail: { ...currentDetail, hallOfFame: response.entries } } : {}),
+      });
+      this.showNotice('명예의 전당에 등록했습니다.', 'success');
+      return true;
+    });
+    return result === true;
+  }
+
+  async loadHallOfFame(): Promise<void> {
+    const clanState = this.store.getState().clan;
+    if (clanState.mode === 'demo' && this.clanDemo) {
+      this.clanState({ hallOfFame: this.clanDemo.hallOfFameList() });
+      return;
+    }
+    const detail = clanState.detail;
+    if (!detail) return;
+    this.clanState({ hallOfFame: detail.hallOfFame ?? [] });
+  }
+
   // 랭킹 / 설정
   // -------------------------------------------------------------------------
 

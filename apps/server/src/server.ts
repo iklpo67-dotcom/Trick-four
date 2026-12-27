@@ -28,6 +28,7 @@ import {
 import { handleClanHttp } from './clans/http.js';
 import { ClanService } from './clans/service.js';
 import { InMemoryClanStore, JsonFileClanStore } from './clans/store.js';
+import { LeagueMatchmakingQueue } from './clans/leagueQueue.js';
 import type { ClanStore } from './clans/types.js';
 
 export interface TrickFourServerOptions {
@@ -50,6 +51,7 @@ export interface TrickFourServer {
   readonly sessions: SessionService;
   readonly rooms: RoomManager;
   readonly queue: MatchmakingQueue;
+  readonly leagueQueue: LeagueMatchmakingQueue;
   readonly httpServer: ReturnType<typeof createServer>;
   readonly wss: WebSocketServer;
   listen(port?: number, host?: string): Promise<{ port: number; host: string }>;
@@ -169,6 +171,7 @@ export function createTrickFourServer(options: TrickFourServerOptions = {}): Tri
     }
   };
 
+  let leagueQueue!: LeagueMatchmakingQueue;
   const rooms = new RoomManager({
     config,
     store,
@@ -189,8 +192,44 @@ export function createTrickFourServer(options: TrickFourServerOptions = {}): Tri
     },
     onMatchFinalized: (room, record, outcome) => {
       log('info', `match finalized: ${room.id} (${record.id}) at ${outcome.settlement.finalizedAt}`);
+      // 6단계: 리그 자동 매칭 방이면 결과를 리그에 자동 기록
+      leagueQueue.handleRoomFinalized(room.id, record);
     },
     onError: (code, error) => log('error', `room error: ${code}`, error),
+  });
+
+  const LeagueRoomAdd = (userId: string, nickname: string) => {
+    let connectionId = `league-offline-${userId}`;
+    for (const conn of connections.values()) {
+      if (!conn.closed && conn.user.userId === userId) {
+        connectionId = conn.id;
+        break;
+      }
+    }
+    return { userId, nickname, connectionId };
+  };
+
+  leagueQueue = new LeagueMatchmakingQueue({
+    clans,
+    now: clock,
+    onMatched: (info) => {
+      const room = rooms.createLeagueMatchmadeRoom({
+        teamA: [
+          LeagueRoomAdd(info.teamAPlayerIds[0], info.teamAPlayerNicknames[0]),
+          LeagueRoomAdd(info.teamAPlayerIds[1], info.teamAPlayerNicknames[1]),
+        ],
+        teamB: [
+          LeagueRoomAdd(info.teamBPlayerIds[0], info.teamBPlayerNicknames[0]),
+          LeagueRoomAdd(info.teamBPlayerIds[1], info.teamBPlayerNicknames[1]),
+        ],
+      });
+      log(
+        'info',
+        `league auto match: ${info.teamAName} vs ${info.teamBName} (${info.matchId}) room=${room.id}`,
+      );
+      return room.id;
+    },
+    onError: (code, error) => log('error', `league queue error: ${code}`, error),
   });
 
   const queue = new MatchmakingQueue({
@@ -343,6 +382,10 @@ export function createTrickFourServer(options: TrickFourServerOptions = {}): Tri
           '/clans/:id',
           '/clans/:id/leagues',
           '/leagues/:leagueId',
+          'POST /leagues/:leagueId/queue/join',
+          'GET /leagues/:leagueId/queue',
+          'POST /leagues/:leagueId/matches/:matchId/resolve',
+          '/clans/:id/hall-of-fame',
           'WS /ws?token=',
         ],
       });
@@ -350,7 +393,12 @@ export function createTrickFourServer(options: TrickFourServerOptions = {}): Tri
     }
     if (
       await handleClanHttp(
-        { service: clans, authenticate: (token) => sessions.authenticate(token), logger: log },
+        {
+          service: clans,
+          leagueQueue,
+          authenticate: (token) => sessions.authenticate(token),
+          logger: log,
+        },
         req,
         res,
         url,
@@ -861,6 +909,7 @@ export function createTrickFourServer(options: TrickFourServerOptions = {}): Tri
     sessions,
     rooms,
     queue,
+    leagueQueue,
     httpServer,
     wss,
     listen,

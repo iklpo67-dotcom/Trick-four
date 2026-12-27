@@ -15,7 +15,14 @@ import {
   type PublicUser,
   type ServerMessage,
 } from '../net/protocol';
-import type { ClanDetail, ClanRole, ClanSummary, LeagueDetail } from '../net/clanProtocol';
+import type {
+  ClanDetail,
+  ClanRole,
+  ClanSummary,
+  HallOfFameEntry,
+  LeagueDetail,
+  LeagueQueueSnapshot,
+} from '../net/clanProtocol';
 
 export type Route = 'home' | 'matchmaking' | 'room' | 'table' | 'ranking' | 'clan' | 'league' | 'settings';
 export type PlayMode = 'network' | 'offline';
@@ -139,6 +146,10 @@ export interface ClanUiState {
   detail: ClanDetail | null;
   /** 열려 있는 내전 리그 상세 */
   league: LeagueDetail | null;
+  /** 6단계: 열려 있는 리그의 자동 2:2 페어 매칭 큐 현황 */
+  leagueQueue: LeagueQueueSnapshot | null;
+  /** 6단계: 클랜 명예의 전당 기록 */
+  hallOfFame: HallOfFameEntry[];
   /** 진행 중인 액션 키 (버튼 로딩 표시) */
   busy: string | null;
 }
@@ -153,6 +164,8 @@ export function createInitialClanState(): ClanUiState {
     myRole: null,
     detail: null,
     league: null,
+    leagueQueue: null,
+    hallOfFame: [],
     busy: null,
   };
 }

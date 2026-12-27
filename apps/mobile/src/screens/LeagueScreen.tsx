@@ -4,8 +4,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { BottomNav } from '../components/BottomNav';
 import { Button } from '../components/Button';
+import { LeagueRuleEditor } from '../components/LeagueRuleEditor';
 import { ModalSheet } from '../components/ModalSheet';
-import type { LeagueMatchInfo, LeagueTeamInfo } from '@trickfour/game-engine';
+import type { LeagueMatchInfo, LeagueRules, LeagueTeamInfo } from '@trickfour/game-engine';
+import type { LeagueQueueMode } from '../net/clanProtocol';
 import { appController } from '../state/appController';
 import { DEMO_ME_ID } from '../state/localClanDemo';
 import { useAppState } from '../state/useAppStore';
@@ -14,8 +16,12 @@ import { statusColor, statusLabel } from './ClanScreen';
 
 interface ResultTarget {
   match: LeagueMatchInfo;
+  type: 'normal' | 'forfeit' | 'disaster';
   scoreA: string;
   scoreB: string;
+  abandonedTeamId: string | null;
+  disasterScoreDiff: string;
+  leadingTeamId: string | null;
 }
 
 /** 5단계: 내전 리그 상세 — 모집·조장 지정 / 드래프트 보드 / 대진표·결과 / 순위표 */
@@ -27,14 +33,33 @@ export function LeagueScreen() {
   const [busy, setBusy] = useState<string | null>(null);
   const [resultTarget, setResultTarget] = useState<ResultTarget | null>(null);
   const [addTeam, setAddTeam] = useState<LeagueTeamInfo | null>(null);
+  const [queueMode, setQueueMode] = useState<LeagueQueueMode>('solo');
+  const [queuePartnerId, setQueuePartnerId] = useState<string | null>(null);
+  const [queueDexMatch, setQueueDexMatch] = useState(false);
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const [editRules, setEditRules] = useState<LeagueRules | null>(null);
+  const [editLastRoundStart, setEditLastRoundStart] = useState<number | null>(null);
+  const [editEndsAt, setEditEndsAt] = useState('');
 
   useEffect(() => {
     if (!league) void appController.refreshLeague();
   }, [league]);
 
+  useEffect(() => {
+    if (league && league.status === 'ACTIVE') void appController.refreshLeagueQueue();
+  }, [league?.id, league?.status]);
+
   const myId = clanState.mode === 'demo' ? DEMO_ME_ID : (state.user?.userId ?? null);
   const demo = clanState.mode === 'demo';
   const canManage = league?.canManage ?? false;
+  const queue = clanState.leagueQueue;
+  const myTeam = myId ? (league?.teams.find((team) => team.members.some((member) => member.userId === myId)) ?? null) : null;
+  const myTeammates = myTeam ? myTeam.members.filter((member) => member.userId !== myId) : [];
+  const selectedPartnerId = queuePartnerId && myTeammates.some((m) => m.userId === queuePartnerId)
+    ? queuePartnerId
+    : (myTeammates[0]?.userId ?? null);
+  const myPoints = myId ? (league?.playerPoints.find((row) => row.userId === myId) ?? null) : null;
+  const autoMatches = league?.matches.filter((match) => match.source === 'auto') ?? [];
 
   const assignedIds = useMemo(() => {
     const set = new Set<string>();
@@ -82,21 +107,94 @@ export function LeagueScreen() {
   const captainCount = league.captainIds.length;
   const captainsReady = captainCount === league.teamCount;
 
+  const openResultTarget = (match: LeagueMatchInfo) => {
+    setResultTarget({
+      match,
+      type: 'normal',
+      scoreA: match.scoreA !== null ? String(match.scoreA) : '',
+      scoreB: match.scoreB !== null ? String(match.scoreB) : '',
+      abandonedTeamId: null,
+      disasterScoreDiff: match.disasterScoreDiff !== null ? String(match.disasterScoreDiff) : '',
+      leadingTeamId: null,
+    });
+  };
+
   const submitResult = async () => {
     if (!resultTarget) return;
-    const a = Number(resultTarget.scoreA);
-    const b = Number(resultTarget.scoreB);
-    if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b < 0) {
-      appController.showNotice('점수는 0 이상의 정수로 입력하세요.', 'error');
+    const parseScore = (text: string): number | null => (text.trim() === '' ? null : Number(text));
+    const a = parseScore(resultTarget.scoreA);
+    const b = parseScore(resultTarget.scoreB);
+    if (resultTarget.type === 'normal') {
+      if (a === null || b === null || !Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b < 0) {
+        appController.showNotice('점수는 0 이상의 정수로 입력하세요.', 'error');
+        return;
+      }
+    }
+    if (resultTarget.type === 'disaster' && resultTarget.disasterScoreDiff.trim() === '' && (a === null || b === null)) {
+      appController.showNotice('재난 판정에는 점수 차 또는 두 팀 점수를 입력하세요.', 'error');
       return;
     }
+    const input = resultTarget.type === 'normal'
+      ? { type: 'normal' as const, scoreA: a ?? 0, scoreB: b ?? 0 }
+      : resultTarget.type === 'forfeit'
+        ? {
+            type: 'forfeit' as const,
+            abandonedTeamId: resultTarget.abandonedTeamId ?? resultTarget.match.teamAId,
+            ...(a !== null ? { scoreA: a } : {}),
+            ...(b !== null ? { scoreB: b } : {}),
+          }
+        : {
+            type: 'disaster' as const,
+            ...(a !== null ? { scoreA: a } : {}),
+            ...(b !== null ? { scoreB: b } : {}),
+            ...(resultTarget.disasterScoreDiff.trim() !== ''
+              ? { disasterScoreDiff: Number(resultTarget.disasterScoreDiff) }
+              : {}),
+            ...(resultTarget.leadingTeamId ? { leadingTeamId: resultTarget.leadingTeamId } : {}),
+          };
     const ok = await run(`result:${resultTarget.match.id}`, () =>
-      appController.recordLeagueMatchResult(resultTarget.match.id, a, b),
+      appController.resolveLeagueMatch(resultTarget.match.id, input),
     );
     if (ok) setResultTarget(null);
   };
 
-  const rounds = Array.from(new Set(league.matches.map((m) => m.round))).sort((a, b) => a - b);
+  const joinQueue = async () => {
+    if (queueMode === 'pair' && !selectedPartnerId) {
+      appController.showNotice('같은 조에서 함께 대기할 파트너를 선택하세요.', 'error');
+      return;
+    }
+    await run('queue:join', () =>
+      appController.joinLeagueQueue({
+        mode: queueMode,
+        ...(queueMode === 'pair' && selectedPartnerId ? { partnerId: selectedPartnerId } : {}),
+        isDexMatch: queueDexMatch,
+      }),
+    );
+  };
+
+  const openRulesEdit = () => {
+    if (!league) return;
+    setEditRules({ ...league.rules });
+    setEditLastRoundStart(league.draftLastRoundStartTeamIndex);
+    setEditEndsAt(league.endsAt ?? '');
+    setRulesOpen(true);
+  };
+
+  const submitRulesEdit = async () => {
+    if (!editRules) return;
+    await run('settings:rules', async () => {
+      await appController.updateLeagueSettings({
+        rules: editRules,
+        draftLastRoundStartTeamIndex: editLastRoundStart,
+        endsAt: editEndsAt.trim().length > 0 ? editEndsAt.trim() : null,
+      });
+      setRulesOpen(false);
+    });
+  };
+
+  const scheduleRounds = Array.from(
+    new Set(league.matches.filter((match) => match.source !== 'auto').map((match) => match.round)),
+  ).sort((a, b) => a - b);
 
   return (
     <View style={styles.root}>
@@ -138,6 +236,317 @@ export function LeagueScreen() {
             </View>
           ) : null}
         </View>
+
+        {/* ───────────── 6단계: 자동 매칭 · 개인 승점 · 규정 ───────────── */}
+        {league.status === 'ACTIVE' || league.status === 'COMPLETED' ? (
+          <>
+            {/* 자동 2:2 페어 매칭 */}
+            <View style={styles.card}>
+              <View style={styles.sectionHeadInline}>
+                <Text style={styles.sectionTitle}>🤝 자동 2:2 페어 매칭</Text>
+                <Text style={styles.queueBase}>선대기 기준 {league.rules.priorityQueueMinutes}분</Text>
+              </View>
+              {league.status === 'ACTIVE' ? (
+                <>
+                  <Text style={styles.finePrint}>
+                    같은 조끼리는 상대가 되지 않습니다. 혼자 대기하면 같은 조 2명이 모여 페어가 되고, 2인 페어로 바로 대기할 수도
+                    있습니다. 더 오래 기다린 페어가 먼저 매칭됩니다.
+                  </Text>
+                  <View style={styles.chipRow}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: queueMode === 'solo' }}
+                      onPress={() => setQueueMode('solo')}
+                      style={[styles.chip, queueMode === 'solo' && styles.chipActive]}
+                    >
+                      <Text style={[styles.chipText, queueMode === 'solo' && styles.chipTextActive]}>혼자 대기</Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: queueMode === 'pair' }}
+                      onPress={() => setQueueMode('pair')}
+                      style={[styles.chip, queueMode === 'pair' && styles.chipActive]}
+                    >
+                      <Text style={[styles.chipText, queueMode === 'pair' && styles.chipTextActive]}>2인 페어 대기</Text>
+                    </Pressable>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: queueDexMatch }}
+                      onPress={() => setQueueDexMatch((prev) => !prev)}
+                      style={[styles.chip, queueDexMatch && styles.chipActive]}
+                    >
+                      <Text style={[styles.chipText, queueDexMatch && styles.chipTextActive]}>
+                        {queueDexMatch ? '✓ 도감 경기 태그' : '도감 경기 태그'}
+                      </Text>
+                    </Pressable>
+                  </View>
+                  {queueMode === 'pair' ? (
+                    <>
+                      <Text style={styles.settingLabel}>함께 대기할 같은 조 파트너</Text>
+                      {myTeammates.length === 0 ? (
+                        <Text style={styles.emptyText}>같은 조에 함께 페어를 이룰 팀원이 없습니다.</Text>
+                      ) : (
+                        <View style={styles.chipRow}>
+                          {myTeammates.map((member) => (
+                            <Pressable
+                              key={member.userId}
+                              accessibilityRole="button"
+                              accessibilityState={{ selected: selectedPartnerId === member.userId }}
+                              onPress={() => setQueuePartnerId(member.userId)}
+                              style={[styles.chip, selectedPartnerId === member.userId && styles.chipActive]}
+                            >
+                              <Text
+                                style={[styles.chipText, selectedPartnerId === member.userId && styles.chipTextActive]}
+                              >
+                                {member.nickname}
+                              </Text>
+                            </Pressable>
+                          ))}
+                        </View>
+                      )}
+                    </>
+                  ) : null}
+                  <View style={styles.statGrid}>
+                    <View style={styles.statBox}>
+                      <Text style={styles.statLabel}>내 개인 판수</Text>
+                      <Text style={styles.statValue}>
+                        {myPoints?.gamesPlayed ?? 0}/{league.rules.maxGamesPerPlayer ?? '∞'}판
+                      </Text>
+                    </View>
+                    <View style={styles.statBox}>
+                      <Text style={styles.statLabel}>도감 진행도</Text>
+                      <Text style={styles.statValue}>{myPoints ? `${myPoints.dexMet}/${myPoints.dexTarget}명` : '—'}</Text>
+                    </View>
+                    <View style={styles.statBox}>
+                      <Text style={styles.statLabel}>내 승점</Text>
+                      <Text style={styles.statValue}>{myPoints ? `${myPoints.totalPoints}점` : '—'}</Text>
+                    </View>
+                  </View>
+                  {myTeam ? (
+                    <View style={styles.partnerBox}>
+                      <Text style={styles.settingLabel}>오늘 깐부(파트너) 잔여 횟수</Text>
+                      {myTeammates.length === 0 ? (
+                        <Text style={styles.finePrint}>같은 조 팀원이 없습니다.</Text>
+                      ) : (
+                        myTeammates.map((member) => {
+                          const daily = myPoints?.partnerDailyCounts.find((c) => c.partnerId === member.userId);
+                          const count = daily?.count ?? 0;
+                          const limit = league.rules.maxGamesPerPartnerPerDay;
+                          const over = limit !== null && count >= limit;
+                          return (
+                            <Text key={member.userId} style={[styles.finePrint, over && { color: colors.warning }]}>
+                              • {member.nickname} {count}/{limit ?? '∞'}회{over ? ' — 오늘 제한 도달' : ''}
+                            </Text>
+                          );
+                        })
+                      )}
+                    </View>
+                  ) : (
+                    <Text style={styles.finePrint}>팀에 배정된 클랜원만 자동 매칭에 참여할 수 있습니다.</Text>
+                  )}
+                  {queue?.myEntry ? (
+                    <Button
+                      label={busy === 'queue:leave' ? '취소 중…' : '자동 매칭 대기 취소'}
+                      variant="ghost"
+                      small
+                      loading={busy === 'queue:leave'}
+                      onPress={() => void run('queue:leave', () => appController.leaveLeagueQueue())}
+                    />
+                  ) : (
+                    <Button
+                      label={busy === 'queue:join' ? '대기 등록 중…' : queueMode === 'solo' ? '혼자 대기 시작' : '2인 페어로 대기'}
+                      icon="🤝"
+                      variant="gold"
+                      loading={busy === 'queue:join'}
+                      disabled={!myTeam || (queueMode === 'pair' && !selectedPartnerId) || busy !== null}
+                      onPress={() => void joinQueue()}
+                    />
+                  )}
+                  {queue?.myEntry && (queue.myEntry.blockReasons.length > 0 || queue.myEntry.warnings.length > 0) ? (
+                    <Text style={[styles.warningText]}>
+                      {[...queue.myEntry.blockReasons, ...queue.myEntry.warnings].join(' ')}
+                    </Text>
+                  ) : null}
+
+                  <Text style={styles.settingLabel}>현재 선대기 큐 현황</Text>
+                  {!queue ? (
+                    <Text style={styles.finePrint}>큐 정보를 불러오는 중…</Text>
+                  ) : queue.pairs.length === 0 && queue.solos.length === 0 ? (
+                    <Text style={styles.emptyText}>현재 대기 중인 페어가 없습니다.</Text>
+                  ) : (
+                    <>
+                      {queue.pairs.map((pair) => (
+                        <View key={pair.pairKey} style={styles.queueRow}>
+                          <View style={styles.flex}>
+                            <Text style={styles.listName} numberOfLines={1}>
+                              {pair.nicknames[0]} + {pair.nicknames[1]}
+                              {pair.isDexMatch ? ' · 도감' : ''}
+                            </Text>
+                            <Text style={styles.listMeta}>
+                              {pair.teamName} · {pair.waitedLabel}
+                              {pair.priority ? ' · ⏳ 선대기 우선' : ''}
+                            </Text>
+                            {pair.blocked || pair.warnings.length > 0 ? (
+                              <Text style={styles.warningText}>{[...pair.blockReasons, ...pair.warnings].join(' ')}</Text>
+                            ) : null}
+                          </View>
+                          {pair.priority ? (
+                            <View style={styles.captainBadge}>
+                              <Text style={styles.captainBadgeText}>{queue.priorityQueueMinutes}분+</Text>
+                            </View>
+                          ) : null}
+                        </View>
+                      ))}
+                      {queue.solos.map((solo) => (
+                        <View key={solo.userId} style={styles.queueRow}>
+                          <View style={styles.flex}>
+                            <Text style={styles.listName} numberOfLines={1}>
+                              {solo.nickname} · 혼자 대기{solo.isDexMatch ? ' · 도감' : ''}
+                            </Text>
+                            <Text style={styles.listMeta}>
+                              {solo.teamName} · {solo.waitedLabel}
+                            </Text>
+                            {solo.blockReason ? <Text style={styles.warningText}>{solo.blockReason}</Text> : null}
+                          </View>
+                        </View>
+                      ))}
+                    </>
+                  )}
+                  {autoMatches.length > 0 ? (
+                    <>
+                      <Text style={styles.settingLabel}>자동 매칭으로 성사된 경기 ({autoMatches.length})</Text>
+                      {autoMatches.map((match) => (
+                        <View key={match.id} style={styles.matchCard}>
+                          <View style={styles.flex}>
+                            <Text style={styles.matchTeams} numberOfLines={2}>
+                              {match.teamAPlayerNames.join(' + ')} vs {match.teamBPlayerNames.join(' + ')}
+                              {match.isDexMatch ? ' · 도감' : ''}
+                            </Text>
+                            {match.status === 'completed' ? (
+                              <Text style={styles.listMeta}>
+                                {match.statusType === 'void_disaster'
+                                  ? `재난 무효 (점수 차 ${match.disasterScoreDiff ?? '-'})`
+                                  : match.statusType === 'forfeit'
+                                    ? `탈주 몰수 · ${match.winnerTeamName ?? '-'} 승`
+                                    : match.scoreA !== null && match.scoreB !== null
+                                      ? `${match.scoreA} : ${match.scoreB} · ${match.winnerTeamId === null ? '무승부' : `${match.winnerTeamName ?? ''} 승`}`
+                                      : '완료'}
+                              </Text>
+                            ) : (
+                              <Text style={styles.listMeta}>진행 중 · 시작 {match.startedAt?.slice(0, 16).replace('T', ' ') ?? '-'}</Text>
+                            )}
+                          </View>
+                          {league.status === 'ACTIVE' && canManage ? (
+                            <Button
+                              label={match.status === 'completed' ? '결과 수정' : '결과 입력'}
+                              variant="secondary"
+                              small
+                              disabled={busy !== null}
+                              onPress={() => openResultTarget(match)}
+                            />
+                          ) : null}
+                        </View>
+                      ))}
+                    </>
+                  ) : null}
+                </>
+              ) : (
+                <Text style={styles.finePrint}>종료된 리그입니다. 자동 매칭은 진행 중(ACTIVE) 리그에서만 열립니다.</Text>
+              )}
+            </View>
+
+            {/* 개인 승점 · 도감 현황 */}
+            <View style={styles.card}>
+              <Text style={styles.sectionTitle}>🏅 개인 승점·도감 현황</Text>
+              {league.playerPoints.length === 0 ? (
+                <Text style={styles.emptyText}>아직 집계된 개인 승점이 없습니다.</Text>
+              ) : (
+                league.playerPoints.map((row, index) => (
+                  <View key={row.userId} style={styles.pointsRow}>
+                    <Text style={styles.pointsRank}>{index + 1}</Text>
+                    <View style={styles.flex}>
+                      <Text style={styles.listName} numberOfLines={1}>
+                        {row.nickname} {row.teamName ? `· ${row.teamName}` : ''}
+                      </Text>
+                      <Text style={styles.listMeta}>
+                        {row.gamesPlayed}판 {row.wins}/{row.draws}/{row.losses} · 기본 {row.basePoints} · 도감 {row.dexProgressLabel}
+                        {row.dexBonus !== 0 ? ` (+${row.dexBonus})` : ''} · 마일스톤 {row.milestoneBonus}
+                        {row.partnerPenalty !== 0 ? ` · 깐부 페널티 ${row.partnerPenalty}` : ''}
+                        {row.maxGamesPenalty !== 0 ? ` · 최대 판수 ${row.maxGamesPenalty}` : ''}
+                      </Text>
+                    </View>
+                    <Text style={[styles.pointsTotal, row.totalPoints < 0 && { color: colors.warning }]}>
+                      {row.totalPoints}점
+                    </Text>
+                  </View>
+                ))
+              )}
+              {league.teamPlayerPoints.length > 0 ? (
+                <>
+                  <Text style={styles.settingLabel}>조별 규정 승점 합산</Text>
+                  {league.teamPlayerPoints.map((row, index) => (
+                    <Text key={row.teamId} style={styles.finePrint}>
+                      {index + 1}. {row.teamName} · {row.totalPoints}점 ({row.memberCount}명 · {row.gamesPlayed}판 · 페널티 {row.penalties})
+                    </Text>
+                  ))}
+                </>
+              ) : null}
+              <Text style={styles.finePrint}>
+                개인 승점 = 승/패/무 기본점 + 도감 완성 보너스 + 마일스톤 보너스 − 깐부 반복/최대 판수 페널티. 재난 무효 경기는 제외합니다.
+              </Text>
+            </View>
+
+            {/* 규정 & 포스트시즌 */}
+            <View style={styles.card}>
+              <View style={styles.sectionHeadInline}>
+                <Text style={styles.sectionTitle}>📜 규정 & 포스트시즌</Text>
+                {canManage && league.status !== 'COMPLETED' ? (
+                  <Button label="규정 수정" variant="ghost" small onPress={openRulesEdit} />
+                ) : null}
+              </View>
+              <View style={styles.postseasonBox}>
+                <Text style={styles.settingLabel}>포스트시즌 자동 포맷 · 참가 {league.participants.length}명</Text>
+                <Text style={styles.postseasonLabel}>{league.postseason.label}</Text>
+                <Text style={styles.finePrint}>{league.postseason.description}</Text>
+              </View>
+              <Text style={styles.ruleLine}>• 승 {league.rules.winPoints}점 · 무 {league.rules.drawPoints}점 · 패 {league.rules.lossPoints}점</Text>
+              <Text style={styles.ruleLine}>
+                • 도감 완성 +{league.rules.dexBonusFull}점 · 탈주/강퇴 인원 제외 완성 +{league.rules.dexBonusExcludingRemoved}점
+              </Text>
+              <Text style={styles.ruleLine}>
+                • {league.rules.milestoneGames}경기 마일스톤 +{league.rules.milestoneBonus}점
+              </Text>
+              <Text style={styles.ruleLine}>
+                • 깐부 하루 {league.rules.maxGamesPerPartnerPerDay ?? '무제한'}회 (KST 00:00 리셋){' '}
+                {league.rules.maxGamesPerPartnerPerDay !== null
+                  ? league.rules.partnerLimitMode === 'block'
+                    ? '— 초과 조합 차단'
+                    : `— 3회째부터 승 ${league.rules.partnerPenaltyWinPoints} / 패 ${league.rules.partnerPenaltyLossPoints}`
+                  : ''}
+              </Text>
+              <Text style={styles.ruleLine}>
+                • 개인 최대 {league.rules.maxGamesPerPlayer ?? '무제한'}판{' '}
+                {league.rules.maxGamesPerPlayer !== null
+                  ? league.rules.maxGamesMode === 'block'
+                    ? '— 도달 시 매칭 차단'
+                    : `— 초과 1판당 ${league.rules.maxGamesExcessPenalty}`
+                  : ''}
+              </Text>
+              <Text style={styles.ruleLine}>
+                • 선대기 기준 {league.rules.priorityQueueMinutes}분 · 재난/버그 무효 기준 점수 차 {league.rules.disasterScoreThreshold}점
+              </Text>
+              <Text style={styles.ruleLine}>
+                • 마지막 픽 시작 조: {league.draftLastRoundStartTeamIndex === null ? '기본 순서' : `${league.draftLastRoundStartTeamIndex + 1}조`}
+                {league.endsAt ? ` · 종료 시각 ${league.endsAt.slice(0, 16).replace('T', ' ')} (이전 시작 경기 모두 인정)` : ''}
+              </Text>
+              <View style={styles.operatingBox}>
+                <Text style={styles.settingLabel}>운영진 규정</Text>
+                <Text style={styles.ruleLine}>• 패교 중 선스티 금지</Text>
+                <Text style={styles.ruleLine}>• 욕설 / 사칭 / 화공(화력 공격)·마이크 / 개인톡 깐부 금지</Text>
+              </View>
+            </View>
+          </>
+        ) : null}
 
         {/* ───────────── 모집 중 ───────────── */}
         {league.status === 'RECRUITING' ? (
@@ -394,57 +803,61 @@ export function LeagueScreen() {
               <Text style={styles.sectionTitle}>
                 📋 대진표 ({league.completedMatches}/{league.totalMatches})
               </Text>
-              {rounds.map((round) => (
-                <View key={round} style={styles.roundBlock}>
-                  <Text style={styles.roundLabel}>라운드 {round}</Text>
-                  {league.matches
-                    .filter((match) => match.round === round)
-                    .map((match) => (
-                      <View key={match.id} style={styles.matchCard}>
-                        <View style={styles.flex}>
-                          <Text style={styles.matchTeams} numberOfLines={2}>
-                            {match.teamAName} vs {match.teamBName}
-                          </Text>
-                          {match.status === 'completed' ? (
-                            <>
-                              <Text style={styles.matchScore}>
-                                {match.scoreA} : {match.scoreB}
-                              </Text>
-                              <Text style={styles.matchWinner}>
-                                {match.winnerTeamId === null
-                                  ? '무승부'
-                                  : `${match.winnerTeamName ?? '승리 팀'} 승리`}
-                              </Text>
-                            </>
-                          ) : (
-                            <Text style={styles.listMeta}>결과 미입력</Text>
-                          )}
+              {scheduleRounds.length === 0 ? (
+                <Text style={styles.finePrint}>라운드 로빈 대진표는 없고 자동 매칭 경기만 기록되어 있습니다.</Text>
+              ) : (
+                scheduleRounds.map((round) => (
+                  <View key={round} style={styles.roundBlock}>
+                    <Text style={styles.roundLabel}>라운드 {round}</Text>
+                    {league.matches
+                      .filter((match) => match.round === round && match.source !== 'auto')
+                      .map((match) => (
+                        <View key={match.id} style={styles.matchCard}>
+                          <View style={styles.flex}>
+                            <Text style={styles.matchTeams} numberOfLines={2}>
+                              {match.teamAName} vs {match.teamBName}
+                            </Text>
+                            {match.status === 'completed' ? (
+                              <>
+                                <Text style={styles.matchScore}>
+                                  {match.statusType === 'void_disaster'
+                                    ? '무효'
+                                    : match.statusType === 'forfeit'
+                                      ? '몰수'
+                                      : `${match.scoreA} : ${match.scoreB}`}
+                                </Text>
+                                <Text style={styles.matchWinner}>
+                                  {match.statusType === 'void_disaster'
+                                    ? `재난/버그 무효 (점수 차 ${match.disasterScoreDiff ?? '-'})`
+                                    : match.winnerTeamId === null
+                                      ? '무승부'
+                                      : `${match.winnerTeamName ?? '승리 팀'} 승리`}
+                                </Text>
+                              </>
+                            ) : (
+                              <Text style={styles.listMeta}>결과 미입력</Text>
+                            )}
+                          </View>
+                          {league.status === 'ACTIVE' && canManage ? (
+                            <Button
+                              label={
+                                busy === `result:${match.id}`
+                                  ? '저장 중…'
+                                  : match.status === 'completed'
+                                    ? '결과 수정'
+                                    : '결과 입력'
+                              }
+                              variant={match.status === 'completed' ? 'secondary' : 'primary'}
+                              small
+                              disabled={busy !== null}
+                              onPress={() => openResultTarget(match)}
+                            />
+                          ) : null}
                         </View>
-                        {league.status === 'ACTIVE' && canManage ? (
-                          <Button
-                            label={
-                              busy === `result:${match.id}`
-                                ? '저장 중…'
-                                : match.status === 'completed'
-                                  ? '결과 수정'
-                                  : '결과 입력'
-                            }
-                            variant={match.status === 'completed' ? 'secondary' : 'primary'}
-                            small
-                            disabled={busy !== null}
-                            onPress={() =>
-                              setResultTarget({
-                                match,
-                                scoreA: match.scoreA !== null ? String(match.scoreA) : '',
-                                scoreB: match.scoreB !== null ? String(match.scoreB) : '',
-                              })
-                            }
-                          />
-                        ) : null}
-                      </View>
-                    ))}
-                </View>
-              ))}
+                      ))}
+                  </View>
+                ))
+              )}
               {league.status === 'ACTIVE' && canManage ? (
                 <Button
                   label={busy === 'complete' ? '종료 중…' : '리그 조기 종료'}
@@ -533,7 +946,9 @@ export function LeagueScreen() {
         title="경기 결과 입력"
         subtitle={
           resultTarget
-            ? `${resultTarget.match.teamAName} vs ${resultTarget.match.teamBName} · 라운드 ${resultTarget.match.round}`
+            ? resultTarget.match.source === 'auto'
+              ? `${resultTarget.match.teamAPlayerNames.join(' + ')} vs ${resultTarget.match.teamBPlayerNames.join(' + ')} · 자동 매칭`
+              : `${resultTarget.match.teamAName} vs ${resultTarget.match.teamBName} · 라운드 ${resultTarget.match.round}`
             : undefined
         }
         dismissable
@@ -553,7 +968,138 @@ export function LeagueScreen() {
       >
         {resultTarget ? (
           <>
-            <Text style={styles.fieldLabel}>{resultTarget.match.teamAName} 점수</Text>
+            <Text style={styles.fieldLabel}>판정 종류</Text>
+            <View style={styles.chipRow}>
+              {(
+                [
+                  ['normal', '일반'],
+                  ['forfeit', '탈주 몰수'],
+                  ['disaster', '재난/버그'],
+                ] as const
+              ).map(([type, label]) => (
+                <Pressable
+                  key={type}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: resultTarget.type === type }}
+                  onPress={() =>
+                    setResultTarget((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            type,
+                            abandonedTeamId: type === 'forfeit' ? (prev.abandonedTeamId ?? prev.match.teamAId) : prev.abandonedTeamId,
+                          }
+                        : prev,
+                    )
+                  }
+                  style={[styles.chip, resultTarget.type === type && styles.chipActive]}
+                >
+                  <Text style={[styles.chipText, resultTarget.type === type && styles.chipTextActive]}>{label}</Text>
+                </Pressable>
+              ))}
+            </View>
+
+            {resultTarget.type === 'forfeit' ? (
+              <>
+                <Text style={styles.fieldLabel}>탈주한 팀 (해당 팀 몰수패)</Text>
+                <View style={styles.chipRow}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: resultTarget.abandonedTeamId === resultTarget.match.teamAId }}
+                    onPress={() =>
+                      setResultTarget((prev) => (prev ? { ...prev, abandonedTeamId: prev.match.teamAId } : prev))
+                    }
+                    style={[
+                      styles.chip,
+                      resultTarget.abandonedTeamId === resultTarget.match.teamAId && styles.chipActive,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.chipText,
+                        resultTarget.abandonedTeamId === resultTarget.match.teamAId && styles.chipTextActive,
+                      ]}
+                    >
+                      {resultTarget.match.source === 'auto'
+                        ? resultTarget.match.teamAPlayerNames.join(' + ')
+                        : resultTarget.match.teamAName}
+                    </Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: resultTarget.abandonedTeamId === resultTarget.match.teamBId }}
+                    onPress={() =>
+                      setResultTarget((prev) => (prev ? { ...prev, abandonedTeamId: prev.match.teamBId } : prev))
+                    }
+                    style={[
+                      styles.chip,
+                      resultTarget.abandonedTeamId === resultTarget.match.teamBId && styles.chipActive,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.chipText,
+                        resultTarget.abandonedTeamId === resultTarget.match.teamBId && styles.chipTextActive,
+                      ]}
+                    >
+                      {resultTarget.match.source === 'auto'
+                        ? resultTarget.match.teamBPlayerNames.join(' + ')
+                        : resultTarget.match.teamBName}
+                    </Text>
+                  </Pressable>
+                </View>
+              </>
+            ) : null}
+
+            {resultTarget.type === 'disaster' ? (
+              <>
+                <Text style={styles.fieldLabel}>재난/버그 점수 차 (빈칸이면 아래 점수 차로 계산)</Text>
+                <TextInput
+                  value={resultTarget.disasterScoreDiff}
+                  onChangeText={(text) =>
+                    setResultTarget((prev) =>
+                      prev ? { ...prev, disasterScoreDiff: text.replace(/[^0-9]/g, '').slice(0, 7) } : prev,
+                    )
+                  }
+                  placeholder={`예: ${league.rules.disasterScoreThreshold}`}
+                  placeholderTextColor={colors.textDim}
+                  keyboardType="number-pad"
+                  style={styles.input}
+                  accessibilityLabel="재난 점수 차"
+                />
+                <Text style={styles.fieldLabel}>우세팀 (점수 차가 기준 이상일 때 승리 · 무효면 선택 불필요)</Text>
+                <View style={styles.chipRow}>
+                  {[resultTarget.match.teamAId, resultTarget.match.teamBId].map((teamId, idx) => (
+                    <Pressable
+                      key={teamId}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: resultTarget.leadingTeamId === teamId }}
+                      onPress={() =>
+                        setResultTarget((prev) => (prev ? { ...prev, leadingTeamId: teamId } : prev))
+                      }
+                      style={[styles.chip, resultTarget.leadingTeamId === teamId && styles.chipActive]}
+                    >
+                      <Text
+                        style={[styles.chipText, resultTarget.leadingTeamId === teamId && styles.chipTextActive]}
+                      >
+                        {resultTarget.match.source === 'auto'
+                          ? (idx === 0 ? resultTarget.match.teamAPlayerNames : resultTarget.match.teamBPlayerNames).join(' + ')
+                          : idx === 0
+                            ? resultTarget.match.teamAName
+                            : resultTarget.match.teamBName}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </>
+            ) : null}
+
+            <Text style={styles.fieldLabel}>
+              {resultTarget.match.source === 'auto'
+                ? resultTarget.match.teamAPlayerNames.join(' + ')
+                : resultTarget.match.teamAName}{' '}
+              점수{resultTarget.type === 'forfeit' ? ' (선택)' : ''}
+            </Text>
             <TextInput
               value={resultTarget.scoreA}
               onChangeText={(text) =>
@@ -565,7 +1111,12 @@ export function LeagueScreen() {
               style={styles.input}
               accessibilityLabel="팀 A 점수"
             />
-            <Text style={styles.fieldLabel}>{resultTarget.match.teamBName} 점수</Text>
+            <Text style={styles.fieldLabel}>
+              {resultTarget.match.source === 'auto'
+                ? resultTarget.match.teamBPlayerNames.join(' + ')
+                : resultTarget.match.teamBName}{' '}
+              점수{resultTarget.type === 'forfeit' ? ' (선택)' : ''}
+            </Text>
             <TextInput
               value={resultTarget.scoreB}
               onChangeText={(text) =>
@@ -578,7 +1129,11 @@ export function LeagueScreen() {
               accessibilityLabel="팀 B 점수"
             />
             <Text style={styles.finePrint}>
-              점수가 높은 팀이 승리, 같으면 무승부입니다. 결과를 다시 입력하면 순위표가 자동으로 다시 계산됩니다.
+              {resultTarget.type === 'normal'
+                ? '점수가 높은 팀이 승리, 같으면 무승부입니다. 결과를 다시 입력하면 순위표·개인 승점·도감이 자동으로 다시 계산됩니다.'
+                : resultTarget.type === 'forfeit'
+                  ? '탈주한 팀은 몰수패, 상대 팀은 승리로 처리됩니다. 점수를 비우면 0:0으로 기록됩니다.'
+                  : `점수 차가 ${league.rules.disasterScoreThreshold}점 미만이면 무효(void), 이상이면 우세팀 승리로 처리됩니다.`}
             </Text>
           </>
         ) : null}
@@ -623,6 +1178,39 @@ export function LeagueScreen() {
             </View>
           ))
         )}
+      </ModalSheet>
+
+      {/* 규정 수정 모달 */}
+      <ModalSheet
+        visible={rulesOpen && editRules !== null}
+        title="리그 규정 수정"
+        subtitle="승패 포인트 · 도감 · 마일스톤 · 깐부 반복 · 최대 판수 · 선대기 · 재난 기준"
+        dismissable
+        onClose={() => setRulesOpen(false)}
+        footer={
+          <>
+            <Button label="취소" variant="ghost" small onPress={() => setRulesOpen(false)} />
+            <Button
+              label={busy === 'settings:rules' ? '저장 중…' : '규정 저장'}
+              variant="primary"
+              small
+              loading={busy === 'settings:rules'}
+              onPress={() => void submitRulesEdit()}
+            />
+          </>
+        }
+      >
+        {editRules ? (
+          <LeagueRuleEditor
+            rules={editRules}
+            onChange={setEditRules}
+            teamCount={league.teamCount}
+            lastRoundStart={editLastRoundStart}
+            onLastRoundStartChange={setEditLastRoundStart}
+            endsAt={editEndsAt}
+            onEndsAtChange={setEditEndsAt}
+          />
+        ) : null}
       </ModalSheet>
     </View>
   );
@@ -673,6 +1261,101 @@ const styles = StyleSheet.create({
   statusText: {
     fontSize: font.xs,
     fontWeight: '900',
+  },
+  queueBase: {
+    color: colors.textDim,
+    fontSize: font.xxs,
+    fontWeight: '800',
+  },
+  statGrid: {
+    flexDirection: 'row',
+    gap: spacing.xs,
+  },
+  statBox: {
+    flex: 1,
+    backgroundColor: colors.bgDeep,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.borderSoft,
+    padding: spacing.sm,
+    gap: 2,
+  },
+  statLabel: {
+    color: colors.textDim,
+    fontSize: font.xxs,
+  },
+  statValue: {
+    color: colors.goldSoft,
+    fontSize: font.sm,
+    fontWeight: '900',
+  },
+  partnerBox: {
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radius.md,
+    padding: spacing.sm,
+    gap: 2,
+  },
+  warningText: {
+    color: colors.warning,
+    fontSize: font.xxs,
+    lineHeight: 15,
+    fontWeight: '700',
+  },
+  queueRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.borderSoft,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs + 2,
+  },
+  pointsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    borderTopWidth: 1,
+    borderTopColor: colors.borderSoft,
+    paddingTop: spacing.sm,
+  },
+  pointsRank: {
+    width: 22,
+    textAlign: 'center',
+    color: colors.goldSoft,
+    fontSize: font.sm,
+    fontWeight: '900',
+  },
+  pointsTotal: {
+    color: colors.goldSoft,
+    fontSize: font.sm,
+    fontWeight: '900',
+    fontVariant: ['tabular-nums'],
+  },
+  postseasonBox: {
+    backgroundColor: colors.selfSurface,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.goldDeep,
+    padding: spacing.sm,
+    gap: 2,
+  },
+  postseasonLabel: {
+    color: colors.goldSoft,
+    fontSize: font.md,
+    fontWeight: '900',
+  },
+  ruleLine: {
+    color: colors.textMuted,
+    fontSize: font.xxs,
+    lineHeight: 16,
+  },
+  operatingBox: {
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radius.md,
+    padding: spacing.sm,
+    gap: 2,
   },
   metaText: {
     color: colors.textMuted,

@@ -1,17 +1,21 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  DEFAULT_LEAGUE_RULES,
   LeagueError,
   addTeamMember,
   buildDraftOrder,
   buildLeagueDetail,
   buildRoundRobinSchedule,
+  calculateLeaguePlayerPoints,
   completeLeague,
   computeStandings,
+  countPartnerGamesOnDate,
   createLeagueState,
   draftPool,
   draftTeamIdAtPick,
   expireLeagueIfNeeded,
+  getPostseasonFormat,
   isValidLeaguePeriod,
   isValidTeamCount,
   joinLeague,
@@ -19,12 +23,15 @@ import {
   normalizeClanInviteCode,
   normalizeClanTag,
   recordMatchResult,
+  resolveLeagueMatch,
   sanitizeClanName,
   setCaptains,
+  startAutoLeagueMatch,
   startDraft,
   toggleCaptain,
   updateLeagueSettings,
   draftPick,
+  type LeagueRules,
   type LeagueState,
 } from '../src/clanLeague';
 
@@ -579,5 +586,396 @@ describe('리그 뷰 모델', () => {
     expect(active.standings).toHaveLength(2);
     expect(active.standings.every((row) => row.played === 0 && row.points === 0)).toBe(true);
     expect(active.myTeamId).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 6단계 — 자동 2:2 매칭 규정 엔진 (포인트·도감·깐부·최대 판수·선대기·재난·포스트시즌)
+// ---------------------------------------------------------------------------
+
+function activeLeagueWithTeams(teamUserIds: string[][]): LeagueState {
+  const state = makeLeague({
+    id: `L6-${Math.random().toString(36).slice(2, 8)}`,
+    teamCount: teamUserIds.length,
+    draftLastRoundStartTeamIndex: null,
+  });
+  const all = teamUserIds.flat();
+  addParticipants(state, all);
+  setCaptains(
+    state,
+    teamUserIds.map((ids) => ids[0]!),
+    NOW,
+  );
+  startDraft(state, NOW);
+  let guard = 0;
+  while (state.status === 'DRAFTING') {
+    const detail = buildLeagueDetail(state);
+    const currentTeamId = detail.draft.currentTeamId;
+    const captainId = detail.draft.currentCaptainId;
+    if (!currentTeamId || !captainId) throw new Error('draft turn missing');
+    const teamIndex = state.teams.findIndex((t) => t.id === currentTeamId);
+    const desired = teamUserIds[teamIndex]!;
+    const already = new Set(state.teams[teamIndex]!.members.map((m) => m.userId));
+    const targetId = desired.find((id) => !already.has(id));
+    if (!targetId) throw new Error('desired draft target missing');
+    draftPick(state, captainId, targetId, NOW);
+    guard += 1;
+    if (guard > 100) throw new Error('draft runaway');
+  }
+  expect(state.status).toBe('ACTIVE');
+  return state;
+}
+
+function playAuto(
+  state: LeagueState,
+  aIndex: number,
+  bIndex: number,
+  scoreA: number,
+  scoreB: number,
+  now = NOW,
+  isDexMatch = false,
+) {
+  const teamA = state.teams[aIndex]!;
+  const teamB = state.teams[bIndex]!;
+  const match = startAutoLeagueMatch(
+    state,
+    {
+      teamAId: teamA.id,
+      teamBId: teamB.id,
+      teamAPlayerIds: [teamA.members[0]!.userId, teamA.members[1]!.userId],
+      teamBPlayerIds: [teamB.members[0]!.userId, teamB.members[1]!.userId],
+      isDexMatch,
+    },
+    now,
+  );
+  resolveLeagueMatch(state, match.id, { type: 'normal', scoreA, scoreB }, 'admin', now);
+  return match;
+}
+
+describe('6단계 — 리그 규정 옵션·마지막 픽 시작 조', () => {
+  it('마지막 픽 라운드를 지정한 조부터 회전한다 (4조 · 마지막 픽 3조부터)', () => {
+    const snake = buildDraftOrder(['A', 'B', 'C', 'D'], 8, 'snake', { lastRoundStartTeamIndex: 2 });
+    expect(snake.map((slot) => slot.teamId)).toEqual(['A', 'B', 'C', 'D', 'C', 'B', 'A', 'D']);
+    expect(snake.slice(4).map((slot) => slot.pickInRound)).toEqual([1, 2, 3, 4]);
+    const linear = buildDraftOrder(['A', 'B', 'C', 'D'], 8, 'linear', { lastRoundStartTeamIndex: 1 });
+    expect(linear.map((slot) => slot.teamId)).toEqual(['A', 'B', 'C', 'D', 'B', 'C', 'D', 'A']);
+    // 옵션이 없으면 기존 순서 그대로
+    expect(buildDraftOrder(['A', 'B', 'C', 'D'], 8, 'snake').map((slot) => slot.teamId)).toEqual([
+      'A', 'B', 'C', 'D', 'D', 'C', 'B', 'A',
+    ]);
+  });
+
+  it('리그 생성 시 LeagueRules 기본값(+3/-1, 도감 +10/+7, 10경기 +3, 깐부 2회, 최대 80판, 선대기 15분, 재난 500)이 채워진다', () => {
+    const league = makeLeague({
+      rules: { winPoints: 5, lossPoints: -2, partnerLimitMode: 'penalty', maxGamesPerPlayer: 3 },
+      draftLastRoundStartTeamIndex: 1,
+      endsAt: '2027-01-10T14:00:00.000Z',
+    });
+    expect(league.rules).toMatchObject({
+      ...DEFAULT_LEAGUE_RULES,
+      winPoints: 5,
+      lossPoints: -2,
+      partnerLimitMode: 'penalty',
+      maxGamesPerPlayer: 3,
+    });
+    expect(league.rules?.dexBonusFull).toBe(10);
+    expect(league.rules?.dexBonusExcludingRemoved).toBe(7);
+    expect(league.rules?.milestoneGames).toBe(10);
+    expect(league.rules?.maxGamesPerPartnerPerDay).toBe(2);
+    expect(league.rules?.disasterScoreThreshold).toBe(500);
+    expect(league.draftLastRoundStartTeamIndex).toBe(1);
+    expect(league.endsAt).toBe('2027-01-10T14:00:00.000Z');
+    expect(league.removedUserIds).toEqual([]);
+
+    expectLeagueError(() => makeLeague({ rules: { partnerLimitMode: 'bad' as never } }), 'INVALID_INPUT');
+    expectLeagueError(() => makeLeague({ rules: { winPoints: 1.5 } }), 'INVALID_INPUT');
+    expectLeagueError(() => makeLeague({ draftLastRoundStartTeamIndex: 2 }), 'INVALID_INPUT');
+    expectLeagueError(() => makeLeague({ endsAt: 'not-a-date' }), 'INVALID_INPUT');
+  });
+
+  it('후에 updateLeagueSettings 로 규정·마지막 픽 시작 조·종료 시각을 바꿀 수 있다', () => {
+    const league = makeLeague({ teamCount: 2 });
+    updateLeagueSettings(
+      league,
+      {
+        rules: { winPoints: 4, maxGamesPerPartnerPerDay: null, maxGamesMode: 'penalty' },
+        draftLastRoundStartTeamIndex: 0,
+        endsAt: '2026-12-31T15:00:00.000Z',
+      },
+      NOW,
+    );
+    expect(league.rules?.winPoints).toBe(4);
+    expect(league.rules?.maxGamesPerPartnerPerDay).toBeNull();
+    expect(league.rules?.maxGamesMode).toBe('penalty');
+    expect(league.draftLastRoundStartTeamIndex).toBe(0);
+    expect(league.endsAt).toBe('2026-12-31T15:00:00.000Z');
+    expectLeagueError(() => updateLeagueSettings(league, { rules: { maxGamesMode: 'bad' as never } }, NOW), 'INVALID_INPUT');
+  });
+});
+
+describe('6단계 — 개인/조별 포인트 자동 계산 (도감·마일스톤·깐부 반복·최대 판수)', () => {
+  it('기본 승/패 + 도감 완성 +10, 깐부 3회째부터 승 -8 / 패 -5 페널티를 자동 합산한다', () => {
+    const state = activeLeagueWithTeams([
+      ['a1', 'a2'],
+      ['b1', 'b2'],
+      ['c1', 'c2'],
+    ]);
+    updateLeagueSettings(state, { rules: { partnerLimitMode: 'penalty', milestoneGames: 10 } }, NOW);
+    for (let i = 0; i < 3; i += 1) {
+      playAuto(state, 0, 1, 100, 80, new Date(Date.parse(NOW) + i * 60_000).toISOString());
+    }
+    const rows = calculateLeaguePlayerPoints(state, Date.parse(NOW));
+    const a1 = rows.find((row) => row.userId === 'a1')!;
+    expect(a1).toMatchObject({
+      gamesPlayed: 3,
+      wins: 3,
+      losses: 0,
+      basePoints: 9,
+      partnerPenalty: -11,
+      dexBonus: 10,
+      dexMet: 1,
+      dexTarget: 1,
+      dexProgressLabel: '1/1',
+      dexComplete: true,
+      milestoneBonus: 0,
+      overPartnerGames: 1,
+      maxGamesPenalty: 0,
+      overMaxGames: 0,
+      totalPoints: 8,
+    });
+    expect(a1.partnerDailyCounts).toEqual([
+      expect.objectContaining({ partnerId: 'a2', count: 3, limit: 2, overLimit: true }),
+    ]);
+    const b1 = rows.find((row) => row.userId === 'b1')!;
+    expect(b1).toMatchObject({
+      gamesPlayed: 3,
+      losses: 3,
+      basePoints: -3,
+      partnerPenalty: -4,
+      dexBonus: 10,
+      overPartnerGames: 1,
+      totalPoints: 3,
+    });
+    // C 조는 경기 없음 → 도감 진행 0/1
+    const c1 = rows.find((row) => row.userId === 'c1')!;
+    expect(c1).toMatchObject({ gamesPlayed: 0, dexMet: 0, dexTarget: 1, dexBonus: 0, totalPoints: 0 });
+  });
+
+  it('마일스톤(기본 10경기 대신 설정 3경기) +5 와 최대 판수 초과 1판당 -10 페널티를 합산한다', () => {
+    const state = activeLeagueWithTeams([
+      ['a1', 'a2'],
+      ['b1', 'b2'],
+    ]);
+    updateLeagueSettings(
+      state,
+      {
+        rules: {
+          maxGamesPerPartnerPerDay: null,
+          maxGamesPerPlayer: 2,
+          maxGamesMode: 'penalty',
+          maxGamesExcessPenalty: -10,
+          milestoneGames: 3,
+          milestoneBonus: 5,
+        },
+      },
+      NOW,
+    );
+    for (let i = 0; i < 3; i += 1) {
+      playAuto(state, 0, 1, 120, 60, new Date(Date.parse(NOW) + i * 60_000).toISOString());
+    }
+    const rows = calculateLeaguePlayerPoints(state, Date.parse(NOW));
+    const a1 = rows.find((row) => row.userId === 'a1')!;
+    expect(a1).toMatchObject({
+      gamesPlayed: 3,
+      basePoints: 9,
+      dexBonus: 10,
+      milestoneBonus: 5,
+      milestoneReached: true,
+      overPartnerGames: 0,
+      overMaxGames: 1,
+      maxGamesPenalty: -10,
+      totalPoints: 14,
+    });
+    const b1 = rows.find((row) => row.userId === 'b1')!;
+    expect(b1).toMatchObject({
+      gamesPlayed: 3,
+      basePoints: -3,
+      dexBonus: 10,
+      milestoneBonus: 5,
+      overMaxGames: 1,
+      maxGamesPenalty: -10,
+      totalPoints: 2,
+    });
+  });
+
+  it('탈주·강퇴 인원이 있는 조는 그 인원을 제외한 도감 완성 보너스 +7 을 적용한다', () => {
+    const state = activeLeagueWithTeams([
+      ['a1', 'a2', 'a3'],
+      ['b1', 'b2', 'b3'],
+    ]);
+    state.removedUserIds = ['a3'];
+    playAuto(state, 0, 1, 100, 80);
+    const rows = calculateLeaguePlayerPoints(state, Date.parse(NOW));
+    const a1 = rows.find((row) => row.userId === 'a1')!;
+    expect(a1).toMatchObject({ dexMet: 1, dexTarget: 1, dexBonus: 7, dexComplete: true });
+    const b1 = rows.find((row) => row.userId === 'b1')!;
+    expect(b1).toMatchObject({ dexMet: 1, dexTarget: 2, dexBonus: 0, dexComplete: false, dexProgressLabel: '1/2' });
+    const removed = rows.find((row) => row.userId === 'a3')!;
+    expect(removed.dexBonus).toBe(0);
+  });
+
+  it('KST 00:00 기준으로 깐부 하루 횟수가 리셋된다 (UTC 전날/다음 날 경계)', () => {
+    const state = activeLeagueWithTeams([
+      ['a1', 'a2'],
+      ['b1', 'b2'],
+    ]);
+    updateLeagueSettings(state, { rules: { maxGamesPerPartnerPerDay: 1, partnerLimitMode: 'block' } }, NOW);
+    playAuto(state, 0, 1, 100, 80, '2026-12-27T14:30:00.000Z'); // KST 12-27 23:30
+    playAuto(state, 0, 1, 100, 80, '2026-12-27T15:30:00.000Z'); // KST 12-28 00:30
+    expect(countPartnerGamesOnDate(state, 'a1', 'a2', '2026-12-27')).toBe(1);
+    expect(countPartnerGamesOnDate(state, 'a1', 'a2', '2026-12-28')).toBe(1);
+    const rows = calculateLeaguePlayerPoints(state, Date.parse('2026-12-27T15:31:00.000Z'));
+    const a1 = rows.find((row) => row.userId === 'a1')!;
+    expect(a1.overPartnerGames).toBe(0);
+    expect(a1.partnerDailyCounts).toEqual([
+      expect.objectContaining({ dateKey: '2026-12-28', partnerId: 'a2', count: 1, overLimit: false }),
+    ]);
+  });
+});
+
+describe('6단계 — 탈주·재난 판정과 endsAt 이전 시작 경기 인정', () => {
+  it('탈주는 탈주팀 패(몰수), 재난은 점수 차 500 미만 무효 · 500 이상 우세팀 승리', () => {
+    const state = activeLeagueWithTeams([
+      ['a1', 'a2'],
+      ['b1', 'b2'],
+    ]);
+    const teamA = state.teams[0]!;
+    const teamB = state.teams[1]!;
+    const makeAuto = (now = NOW) =>
+      startAutoLeagueMatch(
+        state,
+        {
+          teamAId: teamA.id,
+          teamBId: teamB.id,
+          teamAPlayerIds: [teamA.members[0]!.userId, teamA.members[1]!.userId],
+          teamBPlayerIds: [teamB.members[0]!.userId, teamB.members[1]!.userId],
+        },
+        now,
+      );
+
+    const forfeit = makeAuto();
+    resolveLeagueMatch(state, forfeit.id, { type: 'forfeit', abandonedTeamId: teamA.id }, 'admin', NOW);
+    expect(forfeit).toMatchObject({ status: 'completed', statusType: 'forfeit', abandonedTeamId: teamA.id, winnerTeamId: teamB.id });
+
+    const voided = makeAuto();
+    resolveLeagueMatch(
+      state,
+      voided.id,
+      { type: 'disaster', disasterScoreDiff: 499, scoreA: 600, scoreB: 101, leadingTeamId: teamA.id },
+      'admin',
+      NOW,
+    );
+    expect(voided).toMatchObject({ status: 'completed', statusType: 'void_disaster', winnerTeamId: null, disasterScoreDiff: 499 });
+    // 무효 경기는 순위표에 반영되지 않는다 (몰수 1경기만 반영)
+    const standingsAfterVoid = computeStandings(state);
+    expect(standingsAfterVoid.find((row) => row.teamId === teamA.id)).toMatchObject({ played: 1, wins: 0, losses: 1 });
+    expect(standingsAfterVoid.find((row) => row.teamId === teamB.id)).toMatchObject({ played: 1, wins: 1, losses: 0 });
+
+    const validDisaster = makeAuto();
+    resolveLeagueMatch(
+      state,
+      validDisaster.id,
+      { type: 'disaster', disasterScoreDiff: 500, scoreA: 100, scoreB: 600, leadingTeamId: teamB.id },
+      'admin',
+      NOW,
+    );
+    expect(validDisaster).toMatchObject({ statusType: 'normal', winnerTeamId: teamB.id, disasterScoreDiff: 500 });
+    const rows = calculateLeaguePlayerPoints(state, Date.parse(NOW));
+    // 무효 재난 경기는 개인 경기 수에 포함하지 않는다 (몰수패 1 + 재난승 1 = 2판)
+    const a1 = rows.find((row) => row.userId === 'a1')!;
+    expect(a1).toMatchObject({ gamesPlayed: 2, wins: 0, losses: 2, basePoints: -2 });
+  });
+
+  it('endsAt 이전에 시작된 경기는 리그 자동 종료 후에도 결과가 인정되고 우승 팀이 다시 정해진다', () => {
+    const state = activeLeagueWithTeams([
+      ['a1', 'a2'],
+      ['b1', 'b2'],
+    ]);
+    updateLeagueSettings(state, { endsAt: '2026-12-27T10:00:00.000Z' }, NOW);
+    const teamA = state.teams[0]!;
+    const teamB = state.teams[1]!;
+    const late = startAutoLeagueMatch(
+      state,
+      {
+        teamAId: teamA.id,
+        teamBId: teamB.id,
+        teamAPlayerIds: [teamA.members[0]!.userId, teamA.members[1]!.userId],
+        teamBPlayerIds: [teamB.members[0]!.userId, teamB.members[1]!.userId],
+      },
+      '2026-12-27T09:59:00.000Z',
+    );
+    expect(expireLeagueIfNeeded(state, Date.parse('2026-12-27T10:01:00.000Z'))).toBe(true);
+    expect(state.status).toBe('COMPLETED');
+    expect(state.championTeamId).toBeNull();
+
+    resolveLeagueMatch(state, late.id, { type: 'normal', scoreA: 100, scoreB: 40 }, 'admin', '2026-12-27T10:05:00.000Z');
+    expect(late.status).toBe('completed');
+    expect(late.winnerTeamId).toBe(teamA.id);
+    expect(state.championTeamId).toBe(teamA.id);
+    const rows = calculateLeaguePlayerPoints(state, Date.parse('2026-12-27T10:05:00.000Z'));
+    expect(rows.find((row) => row.userId === 'a1')).toMatchObject({ wins: 1, totalPoints: 13 });
+
+    // endsAt 이후에 시작된 새 경기는 시작 자체가 거부된다
+    expectLeagueError(
+      () =>
+        startAutoLeagueMatch(
+          state,
+          {
+            teamAId: teamA.id,
+            teamBId: teamB.id,
+            teamAPlayerIds: [teamA.members[0]!.userId, teamA.members[1]!.userId],
+            teamBPlayerIds: [teamB.members[0]!.userId, teamB.members[1]!.userId],
+          },
+          '2026-12-27T10:06:00.000Z',
+        ),
+      'INVALID_STATUS',
+    );
+  });
+});
+
+describe('6단계 — 포스트시즌 자동 포맷', () => {
+  it('인원별 포맷: 13~14 7판4선+에결, 15~16 7판4선, 17~18 9판5선+에결, 19+ 9판5선, 13명 미만 커스텀', () => {
+    expect(getPostseasonFormat(12)).toMatchObject({ label: '커스텀/모집 중 안내', custom: true, games: null, aceMatch: false });
+    expect(getPostseasonFormat(13)).toMatchObject({ label: '7판 4선 + 에결 O', games: 7, winsNeeded: 4, aceMatch: true, custom: false });
+    expect(getPostseasonFormat(14).label).toBe('7판 4선 + 에결 O');
+    expect(getPostseasonFormat(15)).toMatchObject({ label: '7판 4선', games: 7, winsNeeded: 4, aceMatch: false, custom: false });
+    expect(getPostseasonFormat(16).label).toBe('7판 4선');
+    expect(getPostseasonFormat(17)).toMatchObject({ label: '9판 5선 + 에결 O', games: 9, winsNeeded: 5, aceMatch: true, custom: false });
+    expect(getPostseasonFormat(18).label).toBe('9판 5선 + 에결 O');
+    expect(getPostseasonFormat(19)).toMatchObject({ label: '9판 5선', games: 9, winsNeeded: 5, aceMatch: false, custom: false });
+    expect(getPostseasonFormat(30).label).toBe('9판 5선');
+  });
+
+  it('리그 상세 view model 에 규정·개인 승점·조별 승점·포스트시즌·자동 매칭 메타가 포함된다', () => {
+    const state = activeLeagueWithTeams([
+      ['a1', 'a2'],
+      ['b1', 'b2'],
+      ['c1', 'c2'],
+    ]);
+    updateLeagueSettings(state, { rules: { winPoints: 4 } as Partial<LeagueRules> }, NOW);
+    playAuto(state, 0, 1, 100, 70, NOW, true);
+    const detail = buildLeagueDetail(state, { viewerId: 'a1', viewerRole: 'member', nowMs: Date.parse(NOW) });
+    expect(detail.rules.winPoints).toBe(4);
+    expect(detail.playerPoints.find((row) => row.userId === 'a1')?.totalPoints).toBe(14);
+    expect(detail.teamPlayerPoints.map((row) => row.teamName)).toContain('선수1 팀');
+    expect(detail.postseason.label).toBe('커스텀/모집 중 안내');
+    const auto = detail.matches.find((match) => match.source === 'auto')!;
+    expect(auto).toMatchObject({
+      isDexMatch: true,
+      statusType: 'normal',
+      teamAPlayerNames: ['선수1', '선수2'],
+      teamBPlayerNames: ['선수3', '선수4'],
+    });
+    expect(auto.startedAt).toBe(NOW);
   });
 });

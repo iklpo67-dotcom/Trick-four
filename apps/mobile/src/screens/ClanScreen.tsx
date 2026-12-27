@@ -5,9 +5,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { BottomNav } from '../components/BottomNav';
 import { Button } from '../components/Button';
+import { LeagueRuleEditor } from '../components/LeagueRuleEditor';
 import { ModalSheet } from '../components/ModalSheet';
 import { hasServerUrl } from '../net/config';
 import type { ClanJoinPolicy, ClanRole, DraftMode, LeagueSummary } from '../net/clanProtocol';
+import { DEFAULT_LEAGUE_RULES, type LeagueRules } from '@trickfour/game-engine';
 import { appController } from '../state/appController';
 import { useAppState } from '../state/useAppStore';
 import { colors, font, radius, spacing } from '../theme';
@@ -74,6 +76,18 @@ export function ClanScreen() {
   const [leagueTeams, setLeagueTeams] = useState('3');
   const [leagueMode, setLeagueMode] = useState<DraftMode>('snake');
   const [allowMid, setAllowMid] = useState(false);
+  const [leagueRules, setLeagueRules] = useState<LeagueRules>({ ...DEFAULT_LEAGUE_RULES });
+  const [lastRoundStart, setLastRoundStart] = useState<number | null>(null);
+  const [leagueEndsAt, setLeagueEndsAt] = useState('');
+
+  const [hofOpen, setHofOpen] = useState(false);
+  const [hofSeason, setHofSeason] = useState('');
+  const [hofChampionTeam, setHofChampionTeam] = useState('');
+  const [hofCaptain, setHofCaptain] = useState('');
+  const [hofMvp, setHofMvp] = useState('');
+  const [hofPointsKing, setHofPointsKing] = useState('');
+  const [hofPointsKingPoints, setHofPointsKingPoints] = useState('');
+  const [hofMembers, setHofMembers] = useState('');
 
   useEffect(() => {
     void appController.loadClanHub();
@@ -85,6 +99,7 @@ export function ClanScreen() {
   const isMember = Boolean(detail && detail.isMember);
   const canManage = detail?.myRole === 'leader' || detail?.myRole === 'officer';
   const isLeader = detail?.myRole === 'leader';
+  const hallOfFame = clan.hallOfFame.length > 0 ? clan.hallOfFame : (detail?.hallOfFame ?? []);
 
   const run = async <T,>(key: string, action: () => Promise<T>): Promise<T | undefined> => {
     if (busy) return undefined;
@@ -143,9 +158,47 @@ export function ClanScreen() {
         teamCount,
         draftMode: leagueMode,
         allowMidLeagueJoin: allowMid,
+        rules: leagueRules,
+        draftLastRoundStartTeamIndex: lastRoundStart,
+        endsAt: leagueEndsAt.trim().length > 0 ? leagueEndsAt.trim() : null,
       }),
     );
     if (ok) setLeagueOpen(false);
+  };
+
+  const submitHallOfFame = async () => {
+    if (hofSeason.trim().length === 0 || hofChampionTeam.trim().length === 0) {
+      appController.showNotice('회차와 우승 조를 입력하세요.', 'error');
+      return;
+    }
+    const pointsRaw = hofPointsKingPoints.replace(/[^0-9-]/g, '');
+    const pointsValue = pointsRaw === '' || pointsRaw === '-' ? null : Number(pointsRaw);
+    const members = hofMembers
+      .split(/[,\n]/)
+      .map((name) => name.trim())
+      .filter((name) => name.length > 0)
+      .map((nickname) => ({ nickname }));
+    const ok = await run('hallOfFame:add', () =>
+      appController.addHallOfFame({
+        season: hofSeason.trim(),
+        championTeamName: hofChampionTeam.trim(),
+        championCaptainNickname: hofCaptain.trim(),
+        mvpNickname: hofMvp.trim(),
+        pointsKingNickname: hofPointsKing.trim(),
+        pointsKingPoints: pointsValue,
+        members,
+      }),
+    );
+    if (ok) {
+      setHofOpen(false);
+      setHofSeason('');
+      setHofChampionTeam('');
+      setHofCaptain('');
+      setHofMvp('');
+      setHofPointsKing('');
+      setHofPointsKingPoints('');
+      setHofMembers('');
+    }
   };
 
   return (
@@ -437,6 +490,46 @@ export function ClanScreen() {
                     {league.allowMidLeagueJoin ? ' · 새 클랜원 추가 허용' : ' · 새 클랜원 추가 비허용'}
                   </Text>
                 </Pressable>
+              ))
+            )}
+
+            {/* 6단계: 명예의 전당 */}
+            <View style={styles.sectionHead}>
+              <Text style={styles.sectionTitle}>🏆 명예의 전당 ({hallOfFame.length})</Text>
+              {canManage ? (
+                <Button label="명예의 전당 등록" variant="gold" small onPress={() => setHofOpen(true)} />
+              ) : null}
+            </View>
+            {hallOfFame.length === 0 ? (
+              <View style={styles.emptyBox}>
+                <Text style={styles.emptyTitle}>아직 명예의 전당 기록이 없습니다</Text>
+                <Text style={styles.emptyText}>회차별 우승 조·조장·MVP·승점왕·조원 명단을 등록하면 여기에 보관됩니다.</Text>
+              </View>
+            ) : (
+              hallOfFame.map((entry) => (
+                <View key={entry.id} style={styles.hofCard}>
+                  <View style={styles.leagueHead}>
+                    <Text style={styles.leagueTitle} numberOfLines={1}>
+                      {entry.season} · {entry.championTeamName}
+                    </Text>
+                    <View style={styles.tagBadge}>
+                      <Text style={styles.tagText}>우승</Text>
+                    </View>
+                  </View>
+                  {entry.championCaptainNickname ? (
+                    <Text style={styles.leagueMeta}>우승 조장 · {entry.championCaptainNickname}</Text>
+                  ) : null}
+                  <Text style={styles.leagueMeta}>
+                    MVP · {entry.mvpNickname || '—'} · 승점왕 · {entry.pointsKingNickname || '—'}
+                    {entry.pointsKingPoints !== null ? ` (${entry.pointsKingPoints}점)` : ''}
+                  </Text>
+                  {entry.members.length > 0 ? (
+                    <Text style={styles.leagueMeta} numberOfLines={3}>
+                      조원 · {entry.members.map((m) => m.nickname).join(' · ')}
+                    </Text>
+                  ) : null}
+                  <Text style={styles.finePrint}>기록일 {entry.recordedAt.slice(0, 10)}</Text>
+                </View>
               ))
             )}
           </>
@@ -763,6 +856,111 @@ export function ClanScreen() {
           기본은 비허용입니다. 허용으로 켜면 리그 진행 중(ACTIVE)에도 클랜장/부클랜장이 새 클랜원을 원하는 팀에 자유롭게(인원
           제한 없이) 추가 배정할 수 있습니다. 리그를 만든 뒤에도 설정에서 바꿀 수 있어요.
         </Text>
+        <LeagueRuleEditor
+          rules={leagueRules}
+          onChange={setLeagueRules}
+          teamCount={Number(leagueTeams) || 2}
+          lastRoundStart={lastRoundStart}
+          onLastRoundStartChange={setLastRoundStart}
+          endsAt={leagueEndsAt}
+          onEndsAtChange={setLeagueEndsAt}
+        />
+      </ModalSheet>
+
+      {/* 명예의 전당 등록 모달 */}
+      <ModalSheet
+        visible={hofOpen}
+        title="명예의 전당 등록"
+        subtitle="회차 · 우승 조/조장 · MVP · 승점왕 · 조원 명단"
+        dismissable
+        onClose={() => setHofOpen(false)}
+        footer={
+          <>
+            <Button label="취소" variant="ghost" small onPress={() => setHofOpen(false)} />
+            <Button
+              label={busy === 'hallOfFame:add' ? '등록 중…' : '등록'}
+              variant="gold"
+              small
+              loading={busy === 'hallOfFame:add'}
+              onPress={() => void submitHallOfFame()}
+            />
+          </>
+        }
+      >
+        <Text style={styles.fieldLabel}>회차</Text>
+        <TextInput
+          value={hofSeason}
+          onChangeText={setHofSeason}
+          placeholder="예: 39회"
+          placeholderTextColor={colors.textDim}
+          maxLength={40}
+          style={styles.input}
+          accessibilityLabel="명예의 전당 회차"
+        />
+        <Text style={styles.fieldLabel}>우승 조</Text>
+        <TextInput
+          value={hofChampionTeam}
+          onChangeText={setHofChampionTeam}
+          placeholder="예: 번개 조"
+          placeholderTextColor={colors.textDim}
+          maxLength={40}
+          style={styles.input}
+          accessibilityLabel="우승 조"
+        />
+        <Text style={styles.fieldLabel}>우승 조장</Text>
+        <TextInput
+          value={hofCaptain}
+          onChangeText={setHofCaptain}
+          placeholder="조장 닉네임"
+          placeholderTextColor={colors.textDim}
+          maxLength={24}
+          style={styles.input}
+          accessibilityLabel="우승 조장"
+        />
+        <Text style={styles.fieldLabel}>MVP</Text>
+        <TextInput
+          value={hofMvp}
+          onChangeText={setHofMvp}
+          placeholder="MVP 닉네임"
+          placeholderTextColor={colors.textDim}
+          maxLength={24}
+          style={styles.input}
+          accessibilityLabel="MVP"
+        />
+        <Text style={styles.fieldLabel}>승점왕</Text>
+        <View style={styles.twoCol}>
+          <TextInput
+            value={hofPointsKing}
+            onChangeText={setHofPointsKing}
+            placeholder="승점왕 닉네임"
+            placeholderTextColor={colors.textDim}
+            maxLength={24}
+            style={[styles.input, styles.flex]}
+            accessibilityLabel="승점왕"
+          />
+          <TextInput
+            value={hofPointsKingPoints}
+            onChangeText={(text) => setHofPointsKingPoints(text.replace(/[^0-9-]/g, '').slice(0, 7))}
+            placeholder="점수"
+            placeholderTextColor={colors.textDim}
+            keyboardType="numbers-and-punctuation"
+            style={[styles.input, styles.hofPointsInput]}
+            accessibilityLabel="승점왕 점수"
+          />
+        </View>
+        <Text style={styles.fieldLabel}>조원 명단 (쉼표로 구분)</Text>
+        <TextInput
+          value={hofMembers}
+          onChangeText={setHofMembers}
+          placeholder="예: 불꽃전기, 접지요정, 변압기맨"
+          placeholderTextColor={colors.textDim}
+          style={[styles.input, styles.hofMembersInput]}
+          multiline
+          accessibilityLabel="조원 명단"
+        />
+        <Text style={styles.finePrint}>
+          공개 저장소에는 실제 회차의 개인 닉네임 원문을 넣지 않고, 클랜에서 직접 등록한 기록만 보관합니다.
+        </Text>
       </ModalSheet>
     </View>
   );
@@ -1088,6 +1286,23 @@ const styles = StyleSheet.create({
     padding: spacing.md,
     marginBottom: spacing.sm,
     gap: spacing.xs,
+  },
+  hofCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.goldDeep,
+    padding: spacing.md,
+    marginBottom: spacing.sm,
+    gap: spacing.xs,
+  },
+  hofPointsInput: {
+    width: 88,
+  },
+  hofMembersInput: {
+    minHeight: 72,
+    textAlignVertical: 'top',
+    paddingTop: spacing.sm,
   },
   publicFoot: {
     flexDirection: 'row',

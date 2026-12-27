@@ -9,6 +9,7 @@
 import type {
   ClanJoinPolicy,
   ClanRole,
+  HallOfFameEntry,
   LeagueState,
   LeagueSummary,
 } from '@trickfour/game-engine';
@@ -59,10 +60,12 @@ export interface ClanSnapshot {
   requests: Record<string, ClanJoinRequestRecord>;
   /** leagueId → 내전 리그 상태 (engine LeagueState) */
   leagues: Record<string, LeagueState>;
+  /** clanId → 명예의 전당 기록(회차별 최신순 정렬은 조회 시) */
+  hallOfFame: Record<string, HallOfFameEntry[]>;
 }
 
 export function emptyClanSnapshot(): ClanSnapshot {
-  return { clans: {}, members: {}, requests: {}, leagues: {} };
+  return { clans: {}, members: {}, requests: {}, leagues: {}, hallOfFame: {} };
 }
 
 /** 클랜 저장소 — 인메모리 / JSON 파일 구현 */
@@ -129,6 +132,7 @@ export interface ClanDetail {
   /** 클랜장/부클랜장에게만 내려준다 */
   requests: ClanJoinRequestInfo[];
   leagues: LeagueSummary[];
+  hallOfFame: HallOfFameEntry[];
   myRole: ClanRole | null;
   isMember: boolean;
 }

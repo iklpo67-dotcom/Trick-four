@@ -9,10 +9,19 @@ import type {
   ClanJoinPolicy,
   ClanRole,
   DraftMode,
+  HallOfFameEntry,
   LeagueDetail,
   LeagueErrorCode,
+  LeagueMatchSource,
+  LeagueMatchStatusType,
+  LeagueRules,
   LeagueStatus,
   LeagueSummary,
+  LeagueTeamPointRow,
+  MaxGamesMode,
+  PartnerLimitMode,
+  PlayerPointsRow,
+  PostseasonFormat,
   StandingRow,
 } from '@trickfour/game-engine';
 
@@ -20,10 +29,19 @@ export type {
   ClanJoinPolicy,
   ClanRole,
   DraftMode,
+  HallOfFameEntry,
   LeagueDetail,
   LeagueErrorCode,
+  LeagueMatchSource,
+  LeagueMatchStatusType,
+  LeagueRules,
   LeagueStatus,
   LeagueSummary,
+  LeagueTeamPointRow,
+  MaxGamesMode,
+  PartnerLimitMode,
+  PlayerPointsRow,
+  PostseasonFormat,
   StandingRow,
 };
 
@@ -74,6 +92,7 @@ export interface ClanDetail {
   members: ClanMemberInfo[];
   requests: ClanJoinRequestInfo[];
   leagues: LeagueSummary[];
+  hallOfFame: HallOfFameEntry[];
   myRole: ClanRole | null;
   isMember: boolean;
 }
@@ -110,4 +129,121 @@ export interface CreateLeagueRequest {
   teamCount: number;
   draftMode?: DraftMode;
   allowMidLeagueJoin?: boolean;
+  rules?: Partial<LeagueRules>;
+  draftLastRoundStartTeamIndex?: number | null;
+  endsAt?: string | null;
+}
+
+export type LeagueQueueMode = 'solo' | 'pair';
+
+export interface LeagueQueuePairView {
+  pairKey: string;
+  teamId: string;
+  teamName: string;
+  userIds: [string, string];
+  nicknames: [string, string];
+  isDexMatch: boolean;
+  enqueuedAt: string;
+  waitedMs: number;
+  waitedLabel: string;
+  priority: boolean;
+  blocked: boolean;
+  blockReasons: string[];
+  warnings: string[];
+}
+
+export interface LeagueQueueSoloView {
+  userId: string;
+  nickname: string;
+  teamId: string;
+  teamName: string;
+  isDexMatch: boolean;
+  enqueuedAt: string;
+  waitedMs: number;
+  waitedLabel: string;
+  blocked: boolean;
+  blockReason: string | null;
+}
+
+export interface LeagueQueueSnapshot {
+  leagueId: string;
+  now: string;
+  priorityQueueMinutes: number;
+  rules: { maxGamesPerPartnerPerDay: number | null; maxGamesPerPlayer: number | null };
+  pairs: LeagueQueuePairView[];
+  solos: LeagueQueueSoloView[];
+  myEntry: {
+    mode: LeagueQueueMode;
+    pairKey: string | null;
+    isDexMatch: boolean;
+    enqueuedAt: string;
+    blocked: boolean;
+    blockReasons: string[];
+    warnings: string[];
+  } | null;
+}
+
+export interface LeagueQueueMatchInfo {
+  leagueId: string;
+  matchId: string;
+  roomId: string | null;
+  teamAId: string;
+  teamBId: string;
+  teamAName: string;
+  teamBName: string;
+  teamAPlayerIds: [string, string];
+  teamBPlayerIds: [string, string];
+  teamAPlayerNicknames: [string, string];
+  teamBPlayerNicknames: [string, string];
+  isDexMatch: boolean;
+  startedAt: string;
+  warnings: string[];
+}
+
+export interface JoinLeagueQueueRequest {
+  mode: LeagueQueueMode;
+  partnerId?: string;
+  isDexMatch?: boolean;
+}
+
+export interface LeagueQueueJoinResponse {
+  queue: LeagueQueueSnapshot;
+  matched: LeagueQueueMatchInfo[];
+  warnings: string[];
+  league: LeagueDetail;
+}
+
+export interface LeagueQueueLeaveResponse {
+  queue: LeagueQueueSnapshot;
+  league: LeagueDetail;
+}
+
+export interface ResolveLeagueMatchRequest {
+  type?: 'normal' | 'forfeit' | 'disaster';
+  scoreA?: number;
+  scoreB?: number;
+  abandonedTeamId?: string;
+  disasterScoreDiff?: number;
+  leadingTeamId?: string;
+}
+
+export interface AddHallOfFameRequest {
+  season: string;
+  championTeamName: string;
+  championCaptainNickname?: string;
+  mvpNickname?: string;
+  pointsKingNickname?: string;
+  pointsKingPoints?: number | null;
+  members?: { userId?: string; nickname: string; teamName?: string }[];
+  leagueId?: string | null;
+}
+
+export interface HallOfFameListResponse {
+  clanId: string;
+  entries: HallOfFameEntry[];
+}
+
+export interface AddHallOfFameResponse {
+  entry: HallOfFameEntry;
+  entries: HallOfFameEntry[];
 }

@@ -17,6 +17,7 @@ function sanitizeSnapshot(parsed: Partial<ClanSnapshot> | null | undefined): Cla
     members: parsed.members && typeof parsed.members === 'object' ? parsed.members : base.members,
     requests: parsed.requests && typeof parsed.requests === 'object' ? parsed.requests : base.requests,
     leagues: parsed.leagues && typeof parsed.leagues === 'object' ? parsed.leagues : base.leagues,
+    hallOfFame: parsed.hallOfFame && typeof parsed.hallOfFame === 'object' ? parsed.hallOfFame : base.hallOfFame,
   };
 }
 

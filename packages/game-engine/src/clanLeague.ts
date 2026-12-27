@@ -1,5 +1,7 @@
 /**
- * 트릭포(TrickFour) 5단계 — 클랜 내전 리그 공용 순수 로직
+ * 트릭포(TrickFour) 6단계 — 클랜 내전 리그 공용 순수 로직
+ * 5단계의 스네이크 드래프트·라운드 로빈 위에 실제 내전 규정(승패 포인트·도감·깐부 반복·
+ * 최대 판수·선대기 큐·탈주/재난 판정·포스트시즌 포맷·명예의 전당 데이터 모델)을 더한다.
  *
  * 서버(@trickfour/server 의 ClanService)와 모바일 오프라인 체험 모드(localClanDemo)가
  * 같은 규칙(스네이크 드래프트 순서 · 라운드 로빈 대진표 · 순위표 · 상태 머신)으로 동작하도록
@@ -68,7 +70,193 @@ export type LeagueErrorCode =
   | 'MID_LEAGUE_JOIN_DISABLED'
   | 'MATCH_LOCKED'
   | 'TEAM_NOT_FOUND'
-  | 'MATCH_NOT_FOUND';
+  | 'MATCH_NOT_FOUND'
+  | 'LEAGUE_ENDED'
+  | 'SAME_TEAM_MATCH'
+  | 'PARTNER_LIMIT_EXCEEDED'
+  | 'MAX_GAMES_REACHED';
+
+export type PartnerLimitMode = 'block' | 'penalty';
+export type MaxGamesMode = 'block' | 'penalty';
+export type LeagueMatchStatusType = 'normal' | 'forfeit' | 'void_disaster';
+export type LeagueMatchSource = 'schedule' | 'auto';
+
+export const PARTNER_LIMIT_MODE_LABELS: Readonly<Record<PartnerLimitMode, string>> = {
+  block: '차단',
+  penalty: '페널티',
+};
+
+export const MAX_GAMES_MODE_LABELS: Readonly<Record<MaxGamesMode, string>> = {
+  block: '초과 매칭 차단',
+  penalty: '초과 1판당 -10',
+};
+
+export const LEAGUE_MATCH_STATUS_TYPE_LABELS: Readonly<Record<LeagueMatchStatusType, string>> = {
+  normal: '일반',
+  forfeit: '탈주 몰수',
+  void_disaster: '재난 무효',
+};
+
+/**
+ * 실제 내전 규정 (35~39회 운영 기준 기본값)
+ *  - 승 +3 / 무 +1 / 패 -1
+ *  - 모든 팀원과 1판 이상 도감 완성 +10 (탈주·강퇴 인원이 있으면 그 조원을 제외하고 완성 +7)
+ *  - 10경기 마일스톤 +3
+ *  - 깐부(파트너) 하루 2회 제한 (KST 00:00 리셋), 3회째부터 차단 또는 승 -8 / 패 -5
+ *  - 개인 최대 80판, 초과 매칭 차단 또는 초과 1판당 -10
+ *  - 선대기 우선권 기준 15분
+ *  - 재난/버그 무효 기준 점수 차 500점 (미만 무효, 이상 우세팀 승)
+ */
+export interface LeagueRules {
+  winPoints: number;
+  drawPoints: number;
+  lossPoints: number;
+  dexBonusFull: number;
+  dexBonusExcludingRemoved: number;
+  milestoneGames: number;
+  milestoneBonus: number;
+  maxGamesPerPartnerPerDay: number | null;
+  partnerLimitMode: PartnerLimitMode;
+  /** 깐부 반복 페널티 모드에서 3회째부터 승리 시 적용되는 점수 (기본 -8) */
+  partnerPenaltyWinPoints: number;
+  /** 깐부 반복 페널티 모드에서 3회째부터 패배 시 적용되는 점수 (기본 -5) */
+  partnerPenaltyLossPoints: number;
+  maxGamesPerPlayer: number | null;
+  maxGamesMode: MaxGamesMode;
+  /** 최대 판수 초과 1판당 추가 점수 (기본 -10) */
+  maxGamesExcessPenalty: number;
+  priorityQueueMinutes: number;
+  disasterScoreThreshold: number;
+}
+
+export const DEFAULT_LEAGUE_RULES: Readonly<LeagueRules> = {
+  winPoints: 3,
+  drawPoints: 1,
+  lossPoints: -1,
+  dexBonusFull: 10,
+  dexBonusExcludingRemoved: 7,
+  milestoneGames: 10,
+  milestoneBonus: 3,
+  maxGamesPerPartnerPerDay: 2,
+  partnerLimitMode: 'block',
+  partnerPenaltyWinPoints: -8,
+  partnerPenaltyLossPoints: -5,
+  maxGamesPerPlayer: 80,
+  maxGamesMode: 'block',
+  maxGamesExcessPenalty: -10,
+  priorityQueueMinutes: 15,
+  disasterScoreThreshold: 500,
+};
+
+function validRuleInteger(value: unknown, min: number, max: number): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max;
+}
+
+/** 저장된/전달받은 규정 값을 기본값과 합쳐 안전한 LeagueRules 로 만든다 (잘못된 값은 기본값 유지) */
+export function normalizeLeagueRules(input?: Partial<LeagueRules> | null): LeagueRules {
+  const base: LeagueRules = { ...DEFAULT_LEAGUE_RULES };
+  if (!input || typeof input !== 'object') return base;
+  const p = input as Partial<Record<keyof LeagueRules, unknown>>;
+  if (validRuleInteger(p.winPoints, -1000, 1000)) base.winPoints = p.winPoints;
+  if (validRuleInteger(p.drawPoints, -1000, 1000)) base.drawPoints = p.drawPoints;
+  if (validRuleInteger(p.lossPoints, -1000, 1000)) base.lossPoints = p.lossPoints;
+  if (validRuleInteger(p.dexBonusFull, -1000, 1000)) base.dexBonusFull = p.dexBonusFull;
+  if (validRuleInteger(p.dexBonusExcludingRemoved, -1000, 1000)) {
+    base.dexBonusExcludingRemoved = p.dexBonusExcludingRemoved;
+  }
+  if (validRuleInteger(p.milestoneGames, 1, 100000)) base.milestoneGames = p.milestoneGames;
+  if (validRuleInteger(p.milestoneBonus, -1000, 1000)) base.milestoneBonus = p.milestoneBonus;
+  if (p.maxGamesPerPartnerPerDay === null) base.maxGamesPerPartnerPerDay = null;
+  else if (validRuleInteger(p.maxGamesPerPartnerPerDay, 1, 1000)) {
+    base.maxGamesPerPartnerPerDay = p.maxGamesPerPartnerPerDay;
+  }
+  if (p.partnerLimitMode === 'block' || p.partnerLimitMode === 'penalty') {
+    base.partnerLimitMode = p.partnerLimitMode;
+  }
+  if (validRuleInteger(p.partnerPenaltyWinPoints, -1000, 1000)) {
+    base.partnerPenaltyWinPoints = p.partnerPenaltyWinPoints;
+  }
+  if (validRuleInteger(p.partnerPenaltyLossPoints, -1000, 1000)) {
+    base.partnerPenaltyLossPoints = p.partnerPenaltyLossPoints;
+  }
+  if (p.maxGamesPerPlayer === null) base.maxGamesPerPlayer = null;
+  else if (validRuleInteger(p.maxGamesPerPlayer, 1, 100000)) base.maxGamesPerPlayer = p.maxGamesPerPlayer;
+  if (p.maxGamesMode === 'block' || p.maxGamesMode === 'penalty') {
+    base.maxGamesMode = p.maxGamesMode;
+  }
+  if (validRuleInteger(p.maxGamesExcessPenalty, -1000, 1000)) {
+    base.maxGamesExcessPenalty = p.maxGamesExcessPenalty;
+  }
+  if (validRuleInteger(p.priorityQueueMinutes, 0, 1440)) base.priorityQueueMinutes = p.priorityQueueMinutes;
+  if (validRuleInteger(p.disasterScoreThreshold, 0, 100000)) {
+    base.disasterScoreThreshold = p.disasterScoreThreshold;
+  }
+  return base;
+}
+
+/** 리그 생성·수정용 규정 패치 검증 — 잘못된 값이면 LeagueError(INVALID_INPUT) */
+export function validateLeagueRulesPatch(input: unknown): Partial<LeagueRules> {
+  if (input === undefined || input === null) return {};
+  if (typeof input !== 'object' || Array.isArray(input)) {
+    throw new LeagueError('INVALID_INPUT', '리그 규정(rules)은 객체여야 합니다.');
+  }
+  const p = input as Record<string, unknown>;
+  const out: Partial<LeagueRules> = {};
+  const intField = (key: keyof LeagueRules, min: number, max: number, label: string) => {
+    if (p[key] === undefined) return;
+    if (!validRuleInteger(p[key], min, max)) {
+      throw new LeagueError('INVALID_INPUT', `${label} 값이 올바르지 않습니다.`);
+    }
+    (out as Record<string, unknown>)[key] = p[key];
+  };
+  intField('winPoints', -1000, 1000, '승리 포인트');
+  intField('drawPoints', -1000, 1000, '무승부 포인트');
+  intField('lossPoints', -1000, 1000, '패배 포인트');
+  intField('dexBonusFull', -1000, 1000, '도감 완성 보너스');
+  intField('dexBonusExcludingRemoved', -1000, 1000, '탈주·강퇴 제외 도감 보너스');
+  intField('milestoneGames', 1, 100000, '마일스톤 경기 수');
+  intField('milestoneBonus', -1000, 1000, '마일스톤 보너스');
+  intField('partnerPenaltyWinPoints', -1000, 1000, '깐부 반복 승리 페널티');
+  intField('partnerPenaltyLossPoints', -1000, 1000, '깐부 반복 패배 페널티');
+  intField('maxGamesExcessPenalty', -1000, 1000, '최대 판수 초과 페널티');
+  intField('priorityQueueMinutes', 0, 1440, '선대기 기준 시간');
+  intField('disasterScoreThreshold', 0, 100000, '재난 무효 기준 점수 차');
+  if ('maxGamesPerPartnerPerDay' in p) {
+    if (p.maxGamesPerPartnerPerDay === null) out.maxGamesPerPartnerPerDay = null;
+    else if (validRuleInteger(p.maxGamesPerPartnerPerDay, 1, 1000)) {
+      out.maxGamesPerPartnerPerDay = p.maxGamesPerPartnerPerDay;
+    } else throw new LeagueError('INVALID_INPUT', '깐부 하루 제한 값이 올바르지 않습니다.');
+  }
+  if ('maxGamesPerPlayer' in p) {
+    if (p.maxGamesPerPlayer === null) out.maxGamesPerPlayer = null;
+    else if (validRuleInteger(p.maxGamesPerPlayer, 1, 100000)) out.maxGamesPerPlayer = p.maxGamesPerPlayer;
+    else throw new LeagueError('INVALID_INPUT', '개인 최대 판수 값이 올바르지 않습니다.');
+  }
+  if ('partnerLimitMode' in p) {
+    if (p.partnerLimitMode !== 'block' && p.partnerLimitMode !== 'penalty') {
+      throw new LeagueError('INVALID_INPUT', '깐부 제한 방식은 block 또는 penalty 여야 합니다.');
+    }
+    out.partnerLimitMode = p.partnerLimitMode;
+  }
+  if ('maxGamesMode' in p) {
+    if (p.maxGamesMode !== 'block' && p.maxGamesMode !== 'penalty') {
+      throw new LeagueError('INVALID_INPUT', '최대 판수 방식은 block 또는 penalty 여야 합니다.');
+    }
+    out.maxGamesMode = p.maxGamesMode;
+  }
+  return out;
+}
+
+export function getLeagueRules(state: { rules?: Partial<LeagueRules> | null }): LeagueRules {
+  return normalizeLeagueRules(state.rules);
+}
+
+/** KST(UTC+9) 기준 날짜 키 YYYY-MM-DD — 깐부 하루 제한·마일스톤 일일 리셋 기준 */
+export function kstDateKey(input: string | number | Date): string {
+  const ms = typeof input === 'number' ? input : input instanceof Date ? input.getTime() : Date.parse(input);
+  const safe = Number.isFinite(ms) ? ms : Date.now();
+  return new Date(safe + 9 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
 
 /** 내전 리그 도메인 오류 (HTTP 상태는 서버가 code 로 매핑한다) */
 export class LeagueError extends Error {
@@ -220,6 +408,22 @@ export interface LeagueMatch {
   winnerTeamId: string | null;
   recordedBy: string | null;
   recordedAt: string | null;
+  /** 자동 매칭·직접 입력 경기 모두 시작 시각을 기록한다 (endsAt 이전 시작 경기 인정 판정용) */
+  startedAt?: string | null;
+  /** 도감/양해 목적 경기 태그 */
+  isDexMatch?: boolean;
+  /** normal | forfeit(탈주 몰수) | void_disaster(재난 무효) */
+  statusType?: LeagueMatchStatusType;
+  /** 탈주한 팀 id (forfeit) */
+  abandonedTeamId?: string | null;
+  /** 재난/버그 판정 점수 차 */
+  disasterScoreDiff?: number | null;
+  /** 자동 매칭으로 만들어진 2:2 참가자 (팀 A) */
+  teamAPlayerIds?: string[];
+  /** 자동 매칭으로 만들어진 2:2 참가자 (팀 B) */
+  teamBPlayerIds?: string[];
+  /** schedule = 라운드 로빈 대진표, auto = 리그 전용 자동 페어 매칭 */
+  source?: LeagueMatchSource;
 }
 
 /** 내전 리그 전체 상태 (JSON 저장소·오프라인 체험 모드가 그대로 보관한다) */
@@ -234,6 +438,14 @@ export interface LeagueState {
   draftMode: DraftMode;
   /** 진행 중(ACTIVE) 새 클랜원을 원하는 팀에 추가 배정할 수 있는지 (기본 false) */
   allowMidLeagueJoin: boolean;
+  /** 6단계: 마지막 픽 라운드 시작 조 슬롯 인덱스(0-based). null 이면 기본 순서 */
+  draftLastRoundStartTeamIndex?: number | null;
+  /** 6단계: 실제 내전 규정 */
+  rules?: LeagueRules;
+  /** 6단계: 리그 종료 시각(ISO). 이 시각 이전에 시작된 경기는 모두 인정 */
+  endsAt?: string | null;
+  /** 6단계: 탈주·강퇴 등으로 도감 대상에서 제외된 인원 */
+  removedUserIds?: string[];
   status: LeagueStatus;
   createdBy: string;
   createdAt: string;
@@ -265,29 +477,58 @@ export interface DraftSlot {
  * 드래프트 픽 순서 생성.
  * - snake: 1라운드 1..N → 2라운드 N..1 → 3라운드 1..N … (2/3/4팀 모두 동일 규칙)
  * - linear: 매 라운드 1..N
+ * - options.lastRoundStartTeamIndex: 마지막 라운드만 지정한 조(0-based)부터 시작하도록 회전
+ *   (예: 4조에서 "마지막 픽은 3조부터" → index 2)
  * 픽 수 = 남은 풀 인원 (제한 없음).
  */
-export function buildDraftOrder(teamIds: string[], pickCount: number, mode: DraftMode): DraftSlot[] {
+export interface DraftOrderOptions {
+  lastRoundStartTeamIndex?: number | null;
+}
+
+export function buildDraftOrder(
+  teamIds: string[],
+  pickCount: number,
+  mode: DraftMode,
+  options: DraftOrderOptions = {},
+): DraftSlot[] {
   const n = teamIds.length;
   if (n === 0 || pickCount <= 0) return [];
   const order: DraftSlot[] = [];
+  const totalRounds = Math.ceil(pickCount / n);
+  const lastStart = options.lastRoundStartTeamIndex;
+  const rotateLast = typeof lastStart === 'number' && Number.isInteger(lastStart) && lastStart >= 0 && lastStart < n;
   for (let p = 0; p < pickCount; p += 1) {
     const round = Math.floor(p / n);
     const pos = p % n;
-    const index = mode === 'snake' && round % 2 === 1 ? n - 1 - pos : pos;
-    order.push({ pickNumber: p + 1, round: round + 1, pickInRound: pos + 1, teamId: teamIds[index]! });
+    let indices: number[];
+    if (mode === 'snake' && round % 2 === 1) {
+      indices = Array.from({ length: n }, (_, i) => n - 1 - i);
+    } else {
+      indices = Array.from({ length: n }, (_, i) => i);
+    }
+    if (rotateLast && round === totalRounds - 1) {
+      const at = indices.indexOf(lastStart);
+      if (at > 0) indices = [...indices.slice(at), ...indices.slice(0, at)];
+    }
+    order.push({
+      pickNumber: p + 1,
+      round: round + 1,
+      pickInRound: pos + 1,
+      teamId: teamIds[indices[pos]!]!,
+    });
   }
   return order;
 }
 
-/** 해당 픽의 팀 id (픽 인덱스 0-based) */
-export function draftTeamIdAtPick(teamIds: string[], pickIndex: number, mode: DraftMode): string | null {
-  const n = teamIds.length;
-  if (n === 0 || pickIndex < 0) return null;
-  const round = Math.floor(pickIndex / n);
-  const pos = pickIndex % n;
-  const index = mode === 'snake' && round % 2 === 1 ? n - 1 - pos : pos;
-  return teamIds[index] ?? null;
+/** 해당 픽의 팀 id (픽 인덱스 0-based). lastRoundStartTeamIndex 는 픽 인덱스까지를 한 라운드로 본다. */
+export function draftTeamIdAtPick(
+  teamIds: string[],
+  pickIndex: number,
+  mode: DraftMode,
+  options: DraftOrderOptions = {},
+): string | null {
+  if (teamIds.length === 0 || pickIndex < 0) return null;
+  return buildDraftOrder(teamIds, pickIndex + 1, mode, options)[pickIndex]?.teamId ?? null;
 }
 
 export interface RoundRobinMatchSlot {
@@ -331,8 +572,10 @@ export interface StandingRow {
   wins: number;
   draws: number;
   losses: number;
-  /** 승 3 · 무 1 · 패 0 */
+  /** 기존 경기 승점 (승 3 · 무 1 · 패 0) — 기존 순위표 호환용 */
   points: number;
+  /** 6단계 규정 승점: 승 winPoints · 무 drawPoints · 패 lossPoints 합산 */
+  rulePoints: number;
   scoreFor: number;
   scoreAgainst: number;
   /** 득점 − 실점 */
@@ -351,6 +594,7 @@ interface TeamStats {
   draws: number;
   losses: number;
   points: number;
+  rulePoints: number;
   scoreFor: number;
   scoreAgainst: number;
   diff: number;
@@ -366,38 +610,68 @@ function emptyStats(team: LeagueTeam): TeamStats {
     draws: 0,
     losses: 0,
     points: 0,
+    rulePoints: 0,
     scoreFor: 0,
     scoreAgainst: 0,
     diff: 0,
   };
 }
 
-function applyCompletedMatch(stats: Map<string, TeamStats>, match: LeagueMatch): void {
-  if (match.status !== 'completed' || match.scoreA === null || match.scoreB === null) return;
+export type MatchOutcomeSide = 'A' | 'B' | 'draw' | null;
+
+/** 경기 결과의 승패와 점수(없으면 0)를 판정한다. 재난 무효(void_disaster)는 null. */
+export function resolveMatchOutcome(match: LeagueMatch): { side: MatchOutcomeSide; scoreA: number; scoreB: number } {
+  if (match.status !== 'completed') return { side: null, scoreA: 0, scoreB: 0 };
+  if ((match.statusType ?? 'normal') === 'void_disaster') return { side: null, scoreA: 0, scoreB: 0 };
+  const scoreA = match.scoreA ?? 0;
+  const scoreB = match.scoreB ?? 0;
+  if (match.winnerTeamId !== null) {
+    if (match.winnerTeamId === match.teamAId) return { side: 'A', scoreA, scoreB };
+    if (match.winnerTeamId === match.teamBId) return { side: 'B', scoreA, scoreB };
+    return { side: null, scoreA, scoreB };
+  }
+  if (match.scoreA !== null && match.scoreB !== null) {
+    if (match.scoreA > match.scoreB) return { side: 'A', scoreA, scoreB };
+    if (match.scoreA < match.scoreB) return { side: 'B', scoreA, scoreB };
+    return { side: 'draw', scoreA, scoreB };
+  }
+  return { side: null, scoreA, scoreB };
+}
+
+function applyCompletedMatch(stats: Map<string, TeamStats>, match: LeagueMatch, rules: LeagueRules): void {
+  if (match.status !== 'completed') return;
+  const outcome = resolveMatchOutcome(match);
+  if (outcome.side === null) return;
   const a = stats.get(match.teamAId);
   const b = stats.get(match.teamBId);
   if (!a || !b) return;
   a.played += 1;
   b.played += 1;
-  a.scoreFor += match.scoreA;
-  a.scoreAgainst += match.scoreB;
-  b.scoreFor += match.scoreB;
-  b.scoreAgainst += match.scoreA;
+  a.scoreFor += outcome.scoreA;
+  a.scoreAgainst += outcome.scoreB;
+  b.scoreFor += outcome.scoreB;
+  b.scoreAgainst += outcome.scoreA;
   a.diff = a.scoreFor - a.scoreAgainst;
   b.diff = b.scoreFor - b.scoreAgainst;
-  if (match.scoreA > match.scoreB) {
+  if (outcome.side === 'A') {
     a.wins += 1;
     a.points += 3;
+    a.rulePoints += rules.winPoints;
     b.losses += 1;
-  } else if (match.scoreA < match.scoreB) {
+    b.rulePoints += rules.lossPoints;
+  } else if (outcome.side === 'B') {
     b.wins += 1;
     b.points += 3;
+    b.rulePoints += rules.winPoints;
     a.losses += 1;
+    a.rulePoints += rules.lossPoints;
   } else {
     a.draws += 1;
     b.draws += 1;
     a.points += 1;
     b.points += 1;
+    a.rulePoints += rules.drawPoints;
+    b.rulePoints += rules.drawPoints;
   }
 }
 
@@ -410,10 +684,13 @@ function baseCompare(a: TeamStats, b: TeamStats): number {
  * 정렬: 승점 desc → 득실차 desc → 득점 desc → (동률 그룹) 상대 전적 미니리그 → 슬롯 순.
  * 우승 팀(championTeamId)에는 isChampion = true.
  */
-export function computeStandings(state: Pick<LeagueState, 'teams' | 'matches' | 'championTeamId'>): StandingRow[] {
+export function computeStandings(
+  state: Pick<LeagueState, 'teams' | 'matches' | 'championTeamId'> & { rules?: Partial<LeagueRules> | null },
+): StandingRow[] {
+  const rules = getLeagueRules(state);
   const stats = new Map<string, TeamStats>();
   for (const team of state.teams) stats.set(team.id, emptyStats(team));
-  for (const match of state.matches) applyCompletedMatch(stats, match);
+  for (const match of state.matches) applyCompletedMatch(stats, match, rules);
 
   const sorted = [...stats.values()].sort(baseCompare);
 
@@ -429,7 +706,7 @@ export function computeStandings(state: Pick<LeagueState, 'teams' | 'matches' | 
       for (const entry of group) mini.set(entry.teamId, emptyStats(state.teams.find((t) => t.id === entry.teamId)!));
       for (const match of state.matches) {
         if (match.status !== 'completed') continue;
-        if (ids.has(match.teamAId) && ids.has(match.teamBId)) applyCompletedMatch(mini, match);
+        if (ids.has(match.teamAId) && ids.has(match.teamBId)) applyCompletedMatch(mini, match, rules);
       }
       group.sort((a, b) => {
         const ma = mini.get(a.teamId)!;
@@ -451,6 +728,7 @@ export function computeStandings(state: Pick<LeagueState, 'teams' | 'matches' | 
     draws: entry.draws,
     losses: entry.losses,
     points: entry.points,
+    rulePoints: entry.rulePoints,
     scoreFor: entry.scoreFor,
     scoreAgainst: entry.scoreAgainst,
     diff: entry.diff,
@@ -473,8 +751,27 @@ export interface CreateLeagueInput {
   teamCount: number;
   draftMode?: DraftMode;
   allowMidLeagueJoin?: boolean;
+  draftLastRoundStartTeamIndex?: number | null;
+  rules?: Partial<LeagueRules>;
+  endsAt?: string | null;
   createdBy: string;
   now: string;
+}
+
+function normalizeEndsAt(value: unknown): string | null {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string') throw new LeagueError('INVALID_INPUT', '리그 종료 시각(endsAt)은 ISO 날짜 문자열이어야 합니다.');
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) throw new LeagueError('INVALID_INPUT', '리그 종료 시각(endsAt)이 올바른 날짜가 아닙니다.');
+  return new Date(ms).toISOString();
+}
+
+function validateLastRoundStart(value: unknown, teamCount: number): number | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value >= teamCount) {
+    throw new LeagueError('INVALID_INPUT', `마지막 픽 시작 조는 0~${teamCount - 1} 사이의 정수여야 합니다.`);
+  }
+  return value;
 }
 
 export function createLeagueState(input: CreateLeagueInput): LeagueState {
@@ -489,6 +786,7 @@ export function createLeagueState(input: CreateLeagueInput): LeagueState {
     throw new LeagueError('INVALID_INPUT', `팀 수는 ${LEAGUE_MIN_TEAMS} 이상의 정수여야 합니다.`);
   }
   const draftMode: DraftMode = input.draftMode === 'linear' ? 'linear' : 'snake';
+  const rulesPatch = validateLeagueRulesPatch(input.rules);
   return {
     id: input.id,
     clanId: input.clanId,
@@ -499,6 +797,10 @@ export function createLeagueState(input: CreateLeagueInput): LeagueState {
     teamCount: input.teamCount,
     draftMode,
     allowMidLeagueJoin: input.allowMidLeagueJoin === true,
+    draftLastRoundStartTeamIndex: validateLastRoundStart(input.draftLastRoundStartTeamIndex, input.teamCount),
+    rules: normalizeLeagueRules(rulesPatch),
+    endsAt: normalizeEndsAt(input.endsAt),
+    removedUserIds: [],
     status: 'RECRUITING',
     createdBy: input.createdBy,
     createdAt: input.now,
@@ -601,11 +903,12 @@ export function leagueDraftOrder(state: LeagueState): DraftSlot[] {
   const teams = [...state.teams].sort((a, b) => a.slot - b.slot);
   const teamIds = teams.map((team) => team.id);
   if (teamIds.length === 0) return [];
+  const options: DraftOrderOptions = { lastRoundStartTeamIndex: state.draftLastRoundStartTeamIndex ?? null };
   if (state.status === 'DRAFTING') {
     const totalPicks = state.participants.filter((p) => !state.captainIds.includes(p.userId)).length;
-    return buildDraftOrder(teamIds, totalPicks, state.draftMode);
+    return buildDraftOrder(teamIds, totalPicks, state.draftMode, options);
   }
-  return buildDraftOrder(teamIds, state.picks.length, state.draftMode);
+  return buildDraftOrder(teamIds, state.picks.length, state.draftMode, options);
 }
 
 function buildTeamsFromCaptains(state: LeagueState, now: string): void {
@@ -642,6 +945,14 @@ function activateLeague(state: LeagueState, now: string): void {
     winnerTeamId: null,
     recordedBy: null,
     recordedAt: null,
+    startedAt: null,
+    isDexMatch: false,
+    statusType: 'normal',
+    abandonedTeamId: null,
+    disasterScoreDiff: null,
+    teamAPlayerIds: [],
+    teamBPlayerIds: [],
+    source: 'schedule',
   }));
 }
 
@@ -757,7 +1068,9 @@ export function recordMatchResult(
   match.scoreA = a;
   match.scoreB = b;
   match.status = 'completed';
+  match.statusType = 'normal';
   match.winnerTeamId = a > b ? match.teamAId : b > a ? match.teamBId : null;
+  match.startedAt = match.startedAt ?? now;
   match.recordedBy = actorId;
   match.recordedAt = now;
   state.updatedAt = now;
@@ -780,19 +1093,35 @@ export function completeLeague(state: LeagueState, now: string): void {
   state.championTeamId = top && top.played > 0 ? top.teamId : null;
 }
 
-/** 종료일이 지난 ACTIVE 리그를 자동 종료한다 (변경되면 true) */
+/** 종료 시각(endsAt 우선, 없으면 endDate)이 지난 ACTIVE 리그를 자동 종료한다 (변경되면 true).
+ *  endsAt 이전에 시작된 경기(startedAt <= endsAt)는 종료 후에도 resolveLeagueMatch 로 반영된다. */
 export function expireLeagueIfNeeded(state: LeagueState, nowMs: number): boolean {
   if (state.status !== 'ACTIVE') return false;
+  if (state.endsAt) {
+    const ends = Date.parse(state.endsAt);
+    if (Number.isFinite(ends)) {
+      if (nowMs <= ends) return false;
+      completeLeague(state, new Date(nowMs).toISOString());
+      return true;
+    }
+  }
   const today = isoDateOf(nowMs);
   if (today <= state.endDate) return false;
   completeLeague(state, new Date(nowMs).toISOString());
   return true;
 }
 
-/** 리그 설정 변경 (진행 중 새 클랜원 추가 허용 토글 등) */
+export interface LeagueSettingsPatch {
+  allowMidLeagueJoin?: boolean;
+  rules?: Partial<LeagueRules>;
+  draftLastRoundStartTeamIndex?: number | null;
+  endsAt?: string | null;
+}
+
+/** 리그 설정 변경 (진행 중 새 클랜원 추가 허용, 규정, 마지막 픽 시작 조, 종료 시각 등) */
 export function updateLeagueSettings(
   state: LeagueState,
-  patch: { allowMidLeagueJoin?: boolean },
+  patch: LeagueSettingsPatch,
   now: string,
 ): void {
   if (state.status === 'COMPLETED') {
@@ -800,6 +1129,16 @@ export function updateLeagueSettings(
   }
   if (typeof patch.allowMidLeagueJoin === 'boolean') {
     state.allowMidLeagueJoin = patch.allowMidLeagueJoin;
+  }
+  if (patch.rules !== undefined) {
+    const rulesPatch = validateLeagueRulesPatch(patch.rules);
+    state.rules = normalizeLeagueRules({ ...getLeagueRules(state), ...rulesPatch });
+  }
+  if (patch.draftLastRoundStartTeamIndex !== undefined) {
+    state.draftLastRoundStartTeamIndex = validateLastRoundStart(patch.draftLastRoundStartTeamIndex, state.teamCount);
+  }
+  if (patch.endsAt !== undefined) {
+    state.endsAt = normalizeEndsAt(patch.endsAt);
   }
   state.updatedAt = now;
 }
@@ -842,6 +1181,664 @@ export function addTeamMember(
   team.members.push(member);
   state.updatedAt = now;
   return member;
+}
+
+// ---------------------------------------------------------------------------
+// 6단계 — 개인·조별 포인트 자동 계산 (도감·마일스톤·깐부 반복·최대 판수)
+// ---------------------------------------------------------------------------
+
+export interface PartnerDailyCount {
+  dateKey: string;
+  partnerId: string;
+  partnerNickname: string;
+  count: number;
+  limit: number | null;
+  overLimit: boolean;
+}
+
+export interface PlayerPointsRow {
+  userId: string;
+  nickname: string;
+  teamId: string | null;
+  teamName: string | null;
+  teamSlot: number | null;
+  gamesPlayed: number;
+  wins: number;
+  draws: number;
+  losses: number;
+  basePoints: number;
+  dexBonus: number;
+  milestoneBonus: number;
+  /** 깐부 반복 페널티 조정액(기본점을 합치면 3회째부터 승 -8 / 패 -5) */
+  partnerPenalty: number;
+  maxGamesPenalty: number;
+  totalPoints: number;
+  dexMet: number;
+  dexTarget: number;
+  dexProgressLabel: string;
+  dexComplete: boolean;
+  milestoneReached: boolean;
+  overPartnerGames: number;
+  overMaxGames: number;
+  /** KST 오늘 날짜 기준 깐부별 경기 수 */
+  partnerDailyCounts: PartnerDailyCount[];
+}
+
+export interface LeagueTeamPointRow {
+  teamId: string;
+  teamName: string;
+  slot: number;
+  memberCount: number;
+  totalPoints: number;
+  basePoints: number;
+  dexBonus: number;
+  milestoneBonus: number;
+  penalties: number;
+  gamesPlayed: number;
+}
+
+interface PlayerAccumulator {
+  userId: string;
+  nickname: string;
+  teamId: string | null;
+  teamName: string | null;
+  teamSlot: number | null;
+  gamesPlayed: number;
+  wins: number;
+  draws: number;
+  losses: number;
+  basePoints: number;
+  partnerPenalty: number;
+  maxGamesPenalty: number;
+  overPartnerGames: number;
+  overMaxGames: number;
+  metPartners: Set<string>;
+  /** `${dateKey}|${partnerId}` → count */
+  dailyPartnerCount: Map<string, number>;
+}
+
+function nicknameOf(state: LeagueState, userId: string): string {
+  const participant = state.participants.find((p) => p.userId === userId);
+  if (participant) return participant.nickname;
+  for (const team of state.teams) {
+    const member = team.members.find((m) => m.userId === userId);
+    if (member) return member.nickname;
+  }
+  return userId;
+}
+
+function matchSidePlayerIds(state: LeagueState, match: LeagueMatch, side: 'A' | 'B'): string[] {
+  const explicit = side === 'A' ? match.teamAPlayerIds : match.teamBPlayerIds;
+  if (explicit && explicit.length > 0) return explicit;
+  const teamId = side === 'A' ? match.teamAId : match.teamBId;
+  const team = state.teams.find((t) => t.id === teamId);
+  return team ? team.members.map((m) => m.userId) : [];
+}
+
+/** 같은 2인 편에 선 선수의 파트너 id. 2인 편이 아니면 null (도감·깐부 판정 불가) */
+function partnerOfMatchSide(sideIds: string[], userId: string): string | null {
+  if (sideIds.length !== 2 || !sideIds.includes(userId)) return null;
+  return sideIds[0] === userId ? sideIds[1]! : sideIds[0]!;
+}
+
+function isRatedMatch(match: LeagueMatch): boolean {
+  return match.status === 'completed' && (match.statusType ?? 'normal') !== 'void_disaster';
+}
+
+function matchDateKey(match: LeagueMatch): string {
+  return kstDateKey(match.startedAt ?? match.recordedAt ?? Date.now());
+}
+
+/**
+ * 개인별 리그 포인트를 경기 기록에서 자동 계산한다.
+ *  - 승/무/패 기본점 (winPoints/drawPoints/lossPoints)
+ *  - 도감 완성 보너스 (모든 팀원과 1판 이상 / 탈주·강퇴 인원 제외 시 +7)
+ *  - 마일스톤 (기본 10경기) 보너스
+ *  - 깐부 반복 페널티 (KST 하루 기준, 3회째부터 승 -8 / 패 -5 적용)
+ *  - 최대 판수 초과 페널티 (초과 1판당 -10)
+ *  - 재난 무효(void_disaster) 경기는 모든 계산에서 제외
+ */
+export function calculateLeaguePlayerPoints(state: LeagueState, nowMs: number = Date.now()): PlayerPointsRow[] {
+  const rules = getLeagueRules(state);
+  const removed = new Set(state.removedUserIds ?? []);
+  const todayKey = kstDateKey(nowMs);
+  const acc = new Map<string, PlayerAccumulator>();
+
+  const ensure = (userId: string): PlayerAccumulator => {
+    let entry = acc.get(userId);
+    if (entry) return entry;
+    const team = state.teams.find((t) => t.members.some((m) => m.userId === userId));
+    const member = team?.members.find((m) => m.userId === userId);
+    entry = {
+      userId,
+      nickname: member?.nickname ?? nicknameOf(state, userId),
+      teamId: team?.id ?? null,
+      teamName: team?.name ?? null,
+      teamSlot: team?.slot ?? null,
+      gamesPlayed: 0,
+      wins: 0,
+      draws: 0,
+      losses: 0,
+      basePoints: 0,
+      partnerPenalty: 0,
+      maxGamesPenalty: 0,
+      overPartnerGames: 0,
+      overMaxGames: 0,
+      metPartners: new Set<string>(),
+      dailyPartnerCount: new Map<string, number>(),
+    };
+    acc.set(userId, entry);
+    return entry;
+  };
+
+  for (const member of state.participants) ensure(member.userId);
+  for (const team of state.teams) for (const member of team.members) ensure(member.userId);
+
+  const matches = state.matches
+    .filter(isRatedMatch)
+    .sort((a, b) =>
+      (a.startedAt ?? a.recordedAt ?? '').localeCompare(b.startedAt ?? b.recordedAt ?? '') || a.id.localeCompare(b.id),
+    );
+
+  for (const match of matches) {
+    const outcome = resolveMatchOutcome(match);
+    if (outcome.side === null) continue;
+    const dateKey = matchDateKey(match);
+    const sides: { key: 'A' | 'B'; ids: string[] }[] = [
+      { key: 'A', ids: matchSidePlayerIds(state, match, 'A') },
+      { key: 'B', ids: matchSidePlayerIds(state, match, 'B') },
+    ];
+    for (const side of sides) {
+      const isWin = (outcome.side === 'A' && side.key === 'A') || (outcome.side === 'B' && side.key === 'B');
+      const isDraw = outcome.side === 'draw';
+      for (const userId of side.ids) {
+        const entry = ensure(userId);
+        entry.gamesPlayed += 1;
+        if (isWin) entry.wins += 1;
+        else if (isDraw) entry.draws += 1;
+        else entry.losses += 1;
+        const basePoint = isWin ? rules.winPoints : isDraw ? rules.drawPoints : rules.lossPoints;
+        entry.basePoints += basePoint;
+
+        const partnerId = partnerOfMatchSide(side.ids, userId);
+        if (partnerId) {
+          entry.metPartners.add(partnerId);
+          if (rules.maxGamesPerPartnerPerDay !== null) {
+            const key = `${dateKey}|${partnerId}`;
+            const nextCount = (entry.dailyPartnerCount.get(key) ?? 0) + 1;
+            entry.dailyPartnerCount.set(key, nextCount);
+            if (nextCount > rules.maxGamesPerPartnerPerDay) {
+              entry.overPartnerGames += 1;
+              if (rules.partnerLimitMode === 'penalty') {
+                const replacement = isWin
+                  ? rules.partnerPenaltyWinPoints
+                  : isDraw
+                    ? 0
+                    : rules.partnerPenaltyLossPoints;
+                entry.partnerPenalty += replacement - basePoint;
+              }
+            }
+          }
+        }
+
+        if (rules.maxGamesPerPlayer !== null && entry.gamesPlayed > rules.maxGamesPerPlayer) {
+          entry.overMaxGames += 1;
+          if (rules.maxGamesMode === 'penalty') entry.maxGamesPenalty += rules.maxGamesExcessPenalty;
+        }
+      }
+    }
+  }
+
+  const rows: PlayerPointsRow[] = [];
+  for (const entry of acc.values()) {
+    const team = entry.teamId ? state.teams.find((t) => t.id === entry.teamId) : undefined;
+    const teamHasRemoved = team ? team.members.some((m) => removed.has(m.userId)) : false;
+    const isRemoved = removed.has(entry.userId);
+    const targets = team && !isRemoved
+      ? team.members.filter((m) => m.userId !== entry.userId && !removed.has(m.userId)).map((m) => m.userId)
+      : [];
+    const dexMet = targets.filter((id) => entry.metPartners.has(id)).length;
+    const dexTarget = targets.length;
+    const dexComplete = !isRemoved && dexTarget > 0 && dexMet >= dexTarget;
+    const dexBonus = dexComplete ? (teamHasRemoved ? rules.dexBonusExcludingRemoved : rules.dexBonusFull) : 0;
+    const milestoneReached = entry.gamesPlayed >= rules.milestoneGames;
+    const milestoneBonus = milestoneReached ? rules.milestoneBonus : 0;
+    const totalPoints = entry.basePoints + dexBonus + milestoneBonus + entry.partnerPenalty + entry.maxGamesPenalty;
+
+    const partnerDailyCounts: PartnerDailyCount[] = [];
+    for (const [key, count] of entry.dailyPartnerCount.entries()) {
+      const [dateKey, partnerId] = key.split('|') as [string, string];
+      if (dateKey !== todayKey) continue;
+      partnerDailyCounts.push({
+        dateKey,
+        partnerId,
+        partnerNickname: nicknameOf(state, partnerId),
+        count,
+        limit: rules.maxGamesPerPartnerPerDay,
+        overLimit: rules.maxGamesPerPartnerPerDay !== null && count > rules.maxGamesPerPartnerPerDay,
+      });
+    }
+    partnerDailyCounts.sort((a, b) => b.count - a.count || a.partnerNickname.localeCompare(b.partnerNickname));
+
+    rows.push({
+      userId: entry.userId,
+      nickname: entry.nickname,
+      teamId: entry.teamId,
+      teamName: entry.teamName,
+      teamSlot: entry.teamSlot,
+      gamesPlayed: entry.gamesPlayed,
+      wins: entry.wins,
+      draws: entry.draws,
+      losses: entry.losses,
+      basePoints: entry.basePoints,
+      dexBonus,
+      milestoneBonus,
+      partnerPenalty: entry.partnerPenalty,
+      maxGamesPenalty: entry.maxGamesPenalty,
+      totalPoints,
+      dexMet,
+      dexTarget,
+      dexProgressLabel: `${dexMet}/${dexTarget}`,
+      dexComplete,
+      milestoneReached,
+      overPartnerGames: entry.overPartnerGames,
+      overMaxGames: entry.overMaxGames,
+      partnerDailyCounts,
+    });
+  }
+
+  rows.sort(
+    (a, b) =>
+      b.totalPoints - a.totalPoints ||
+      b.wins - a.wins ||
+      b.gamesPlayed - a.gamesPlayed ||
+      a.nickname.localeCompare(b.nickname),
+  );
+  return rows;
+}
+
+/** 개인 포인트 표를 조별로 합산한다 */
+export function calculateLeagueTeamPoints(rows: PlayerPointsRow[], state: LeagueState): LeagueTeamPointRow[] {
+  return [...state.teams]
+    .sort((a, b) => a.slot - b.slot)
+    .map((team) => {
+      const members = rows.filter((row) => row.teamId === team.id);
+      return {
+        teamId: team.id,
+        teamName: team.name,
+        slot: team.slot,
+        memberCount: members.length,
+        totalPoints: members.reduce((sum, row) => sum + row.totalPoints, 0),
+        basePoints: members.reduce((sum, row) => sum + row.basePoints, 0),
+        dexBonus: members.reduce((sum, row) => sum + row.dexBonus, 0),
+        milestoneBonus: members.reduce((sum, row) => sum + row.milestoneBonus, 0),
+        penalties: members.reduce((sum, row) => sum + row.partnerPenalty + row.maxGamesPenalty, 0),
+        gamesPlayed: members.reduce((sum, row) => sum + row.gamesPlayed, 0),
+      };
+    })
+    .sort((a, b) => b.totalPoints - a.totalPoints || a.slot - b.slot);
+}
+
+/** KST 특정 날짜에 두 선수가 같은 2인 편으로 치른 유효 경기 수 (깐부 하루 제한 판정용) */
+export function countPartnerGamesOnDate(
+  state: LeagueState,
+  userId: string,
+  partnerId: string,
+  dateKey: string,
+): number {
+  if (userId === partnerId) return 0;
+  let count = 0;
+  for (const match of state.matches) {
+    if (!isRatedMatch(match)) continue;
+    if (matchDateKey(match) !== dateKey) continue;
+    const a = matchSidePlayerIds(state, match, 'A');
+    const b = matchSidePlayerIds(state, match, 'B');
+    if (a.includes(userId) && a.includes(partnerId)) count += 1;
+    else if (b.includes(userId) && b.includes(partnerId)) count += 1;
+  }
+  return count;
+}
+
+/** 선수의 유효 경기 수 (최대 판수 제한 판정용) */
+export function countPlayerGamesPlayed(state: LeagueState, userId: string): number {
+  let count = 0;
+  for (const match of state.matches) {
+    if (!isRatedMatch(match)) continue;
+    if (matchSidePlayerIds(state, match, 'A').includes(userId) || matchSidePlayerIds(state, match, 'B').includes(userId)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/** KST 오늘 기준 내 팀원별 깐부 경기 수 */
+export function getTodayPartnerCounts(
+  state: LeagueState,
+  userId: string,
+  nowMs: number = Date.now(),
+): PartnerDailyCount[] {
+  const rules = getLeagueRules(state);
+  const dateKey = kstDateKey(nowMs);
+  const team = state.teams.find((t) => t.members.some((m) => m.userId === userId));
+  if (!team) return [];
+  return team.members
+    .filter((m) => m.userId !== userId)
+    .map((m) => {
+      const count = countPartnerGamesOnDate(state, userId, m.userId, dateKey);
+      return {
+        dateKey,
+        partnerId: m.userId,
+        partnerNickname: m.nickname,
+        count,
+        limit: rules.maxGamesPerPartnerPerDay,
+        overLimit: rules.maxGamesPerPartnerPerDay !== null && count > rules.maxGamesPerPartnerPerDay,
+      };
+    });
+}
+
+// ---------------------------------------------------------------------------
+// 6단계 — 자동 2:2 페어 매칭 경기 시작·판정
+// ---------------------------------------------------------------------------
+
+export interface StartAutoLeagueMatchInput {
+  teamAId: string;
+  teamBId: string;
+  teamAPlayerIds: [string, string];
+  teamBPlayerIds: [string, string];
+  isDexMatch?: boolean;
+}
+
+/** 자동 매칭으로 만들어진 리그 경기 레코드를 시작 상태(scheduled + startedAt)로 추가한다 */
+export function startAutoLeagueMatch(
+  state: LeagueState,
+  input: StartAutoLeagueMatchInput,
+  now: string,
+): LeagueMatch {
+  if (state.status !== 'ACTIVE') {
+    throw new LeagueError('INVALID_STATUS', '진행 중인 리그에서만 자동 매칭 경기를 시작할 수 있습니다.');
+  }
+  if (state.endsAt) {
+    const ends = Date.parse(state.endsAt);
+    if (Number.isFinite(ends) && Date.parse(now) > ends) {
+      throw new LeagueError('LEAGUE_ENDED', '리그 종료 시각이 지나 새 경기를 시작할 수 없습니다.');
+    }
+  }
+  if (input.teamAId === input.teamBId) {
+    throw new LeagueError('SAME_TEAM_MATCH', '같은 조끼리는 상대 팀으로 매칭할 수 없습니다.');
+  }
+  const teamA = state.teams.find((t) => t.id === input.teamAId);
+  const teamB = state.teams.find((t) => t.id === input.teamBId);
+  if (!teamA || !teamB) throw new LeagueError('TEAM_NOT_FOUND', '존재하지 않는 팀입니다.');
+  const validatePair = (team: LeagueTeam, ids: [string, string]) => {
+    if (ids[0] === ids[1]) throw new LeagueError('INVALID_INPUT', '같은 선수를 두 번 매칭할 수 없습니다.');
+    for (const id of ids) {
+      if (!team.members.some((m) => m.userId === id)) {
+        throw new LeagueError('NOT_PARTICIPANT', `${team.name} 소속 선수만 그 조의 페어로 매칭할 수 있습니다.`);
+      }
+    }
+  };
+  validatePair(teamA, input.teamAPlayerIds);
+  validatePair(teamB, input.teamBPlayerIds);
+  const ids = new Set([...input.teamAPlayerIds, ...input.teamBPlayerIds]);
+  if (ids.size !== 4) throw new LeagueError('INVALID_INPUT', '자동 매칭은 서로 다른 4명의 선수로만 성립합니다.');
+  let seq = state.matches.length + 1;
+  while (state.matches.some((m) => m.id === `${state.id}-auto-${seq}`)) seq += 1;
+  const match: LeagueMatch = {
+    id: `${state.id}-auto-${seq}`,
+    round: 1,
+    teamAId: teamA.id,
+    teamBId: teamB.id,
+    status: 'scheduled',
+    scoreA: null,
+    scoreB: null,
+    winnerTeamId: null,
+    recordedBy: null,
+    recordedAt: null,
+    startedAt: now,
+    isDexMatch: input.isDexMatch === true,
+    statusType: 'normal',
+    abandonedTeamId: null,
+    disasterScoreDiff: null,
+    teamAPlayerIds: [...input.teamAPlayerIds],
+    teamBPlayerIds: [...input.teamBPlayerIds],
+    source: 'auto',
+  };
+  state.matches.push(match);
+  state.updatedAt = now;
+  return match;
+}
+
+export interface ResolveLeagueMatchInput {
+  type?: 'normal' | 'forfeit' | 'disaster';
+  scoreA?: unknown;
+  scoreB?: unknown;
+  abandonedTeamId?: unknown;
+  disasterScoreDiff?: unknown;
+  leadingTeamId?: unknown;
+}
+
+function parseOptionalScore(value: unknown): number | null {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > LEAGUE_MATCH_MAX_SCORE) {
+    throw new LeagueError('INVALID_INPUT', '점수는 0 이상의 정수(팀당 최대 100,000)여야 합니다.');
+  }
+  return value;
+}
+
+/**
+ * 경기 판정 결과 반영 (일반 / 탈주 몰수 / 재난·버그 무효).
+ *  - 탈주(abandonedTeamId): 탈주팀 패 처리
+ *  - 재난/버그(disasterScoreDiff): 규정 점수 차(기본 500) 미만이면 무효, 이상이면 우세팀 승
+ *  - endsAt 이전에 시작된 경기(startedAt <= endsAt)는 리그가 자동 종료된 뒤에도 결과를 인정한다
+ */
+export function resolveLeagueMatch(
+  state: LeagueState,
+  matchId: string,
+  input: ResolveLeagueMatchInput,
+  actorId: string,
+  now: string,
+): LeagueMatch {
+  const match = state.matches.find((m) => m.id === matchId);
+  if (!match) throw new LeagueError('MATCH_NOT_FOUND', '존재하지 않는 경기입니다.');
+  const lateAllowed =
+    match.status !== 'completed' &&
+    typeof match.startedAt === 'string' &&
+    typeof state.endsAt === 'string' &&
+    Date.parse(match.startedAt) <= Date.parse(state.endsAt);
+  if (state.status === 'COMPLETED' && !lateAllowed) {
+    throw new LeagueError('MATCH_LOCKED', '종료된 리그의 경기 결과는 수정할 수 없습니다.');
+  }
+  if (state.status !== 'ACTIVE' && !(state.status === 'COMPLETED' && lateAllowed)) {
+    throw new LeagueError('INVALID_STATUS', '진행 중인 리그에서만 경기 결과를 기록할 수 있습니다.');
+  }
+  const type = input.type ?? (input.abandonedTeamId != null ? 'forfeit' : input.disasterScoreDiff != null ? 'disaster' : 'normal');
+  if (type !== 'normal' && type !== 'forfeit' && type !== 'disaster') {
+    throw new LeagueError('INVALID_INPUT', '판정 종류는 normal, forfeit, disaster 중 하나입니다.');
+  }
+  const rules = getLeagueRules(state);
+  const startedAt = match.startedAt ?? now;
+  if (state.endsAt) {
+    const ends = Date.parse(state.endsAt);
+    if (Number.isFinite(ends) && Date.parse(startedAt) > ends) {
+      throw new LeagueError('LEAGUE_ENDED', '리그 종료 시각 이후에 시작된 경기는 인정되지 않습니다.');
+    }
+  }
+
+  const a = parseOptionalScore(input.scoreA);
+  const b = parseOptionalScore(input.scoreB);
+  match.startedAt = startedAt;
+  match.recordedBy = actorId;
+  match.recordedAt = now;
+  match.abandonedTeamId = null;
+  match.disasterScoreDiff = null;
+
+  if (type === 'normal') {
+    if (a === null || b === null) {
+      throw new LeagueError('INVALID_INPUT', '일반 경기 결과는 두 팀 점수가 모두 필요합니다.');
+    }
+    match.scoreA = a;
+    match.scoreB = b;
+    match.status = 'completed';
+    match.statusType = 'normal';
+    match.winnerTeamId = a > b ? match.teamAId : b > a ? match.teamBId : null;
+  } else if (type === 'forfeit') {
+    const abandoned = input.abandonedTeamId;
+    if (abandoned !== match.teamAId && abandoned !== match.teamBId) {
+      throw new LeagueError('INVALID_INPUT', '탈주한 팀(abandonedTeamId)을 팀 A 또는 팀 B 중에서 지정해야 합니다.');
+    }
+    match.scoreA = a ?? 0;
+    match.scoreB = b ?? 0;
+    match.status = 'completed';
+    match.statusType = 'forfeit';
+    match.abandonedTeamId = abandoned;
+    match.winnerTeamId = abandoned === match.teamAId ? match.teamBId : match.teamAId;
+  } else {
+    let diff: number;
+    if (input.disasterScoreDiff !== undefined && input.disasterScoreDiff !== null && input.disasterScoreDiff !== '') {
+      if (
+        typeof input.disasterScoreDiff !== 'number' ||
+        !Number.isInteger(input.disasterScoreDiff) ||
+        input.disasterScoreDiff < 0 ||
+        input.disasterScoreDiff > LEAGUE_MATCH_MAX_SCORE * 2
+      ) {
+        throw new LeagueError('INVALID_INPUT', '재난 점수 차(disasterScoreDiff)는 0 이상의 정수여야 합니다.');
+      }
+      diff = input.disasterScoreDiff;
+    } else if (a !== null && b !== null) {
+      diff = Math.abs(a - b);
+    } else {
+      throw new LeagueError('INVALID_INPUT', '재난 판정에는 점수 차 또는 두 팀 점수가 필요합니다.');
+    }
+    match.scoreA = a;
+    match.scoreB = b;
+    match.status = 'completed';
+    match.disasterScoreDiff = diff;
+    if (diff < rules.disasterScoreThreshold) {
+      match.statusType = 'void_disaster';
+      match.winnerTeamId = null;
+    } else {
+      let winner: string | null = null;
+      if (input.leadingTeamId === match.teamAId || input.leadingTeamId === match.teamBId) {
+        winner = input.leadingTeamId;
+      } else if (a !== null && b !== null && a !== b) {
+        winner = a > b ? match.teamAId : match.teamBId;
+      }
+      if (winner === null) {
+        throw new LeagueError('INVALID_INPUT', '우세팀(leadingTeamId) 또는 서로 다른 점수가 필요합니다.');
+      }
+      match.statusType = 'normal';
+      match.winnerTeamId = winner;
+    }
+  }
+
+  state.updatedAt = now;
+  if (state.status === 'COMPLETED') {
+    // endsAt 이전에 시작되어 늦게 도착한 경기까지 반영한 뒤 우승 팀을 다시 정한다
+    const standings = computeStandings({ ...state, championTeamId: null });
+    const top = standings[0];
+    if (top && top.played > 0) state.championTeamId = top.teamId;
+  } else if (
+    state.status === 'ACTIVE' &&
+    state.matches.length > 0 &&
+    state.matches.every((m) => m.status === 'completed')
+  ) {
+    completeLeague(state, now);
+  }
+  return match;
+}
+
+// ---------------------------------------------------------------------------
+// 6단계 — 포스트시즌 자동 포맷 · 명예의 전당
+// ---------------------------------------------------------------------------
+
+export interface PostseasonFormat {
+  key: 'grand-final' | 'grand-final-ace' | 'seven-four' | 'seven-four-ace' | 'custom';
+  /** 예: '9판 5선', '7판 4선 + 에결 O' */
+  label: string;
+  games: number | null;
+  winsNeeded: number | null;
+  aceMatch: boolean;
+  custom: boolean;
+  description: string;
+}
+
+/** 내전 인원별 포스트시즌 자동 포맷 — 19명+ 9판5선 / 17~18 9판5선+에결 / 15~16 7판4선 / 13~14 7판4선+에결 / 13명 미만 안내 */
+export function getPostseasonFormat(teamSize: number): PostseasonFormat {
+  const count = Number.isFinite(teamSize) ? Math.floor(teamSize) : 0;
+  if (count >= 19) {
+    return {
+      key: 'grand-final',
+      label: '9판 5선',
+      games: 9,
+      winsNeeded: 5,
+      aceMatch: false,
+      custom: false,
+      description: '19명 이상: 9판 5선으로 포스트시즌을 진행합니다.',
+    };
+  }
+  if (count >= 17) {
+    return {
+      key: 'grand-final-ace',
+      label: '9판 5선 + 에결 O',
+      games: 9,
+      winsNeeded: 5,
+      aceMatch: true,
+      custom: false,
+      description: '17~18명: 9판 5선 + 에이스 결정전으로 진행합니다.',
+    };
+  }
+  if (count >= 15) {
+    return {
+      key: 'seven-four',
+      label: '7판 4선',
+      games: 7,
+      winsNeeded: 4,
+      aceMatch: false,
+      custom: false,
+      description: '15~16명: 7판 4선으로 포스트시즌을 진행합니다.',
+    };
+  }
+  if (count >= 13) {
+    return {
+      key: 'seven-four-ace',
+      label: '7판 4선 + 에결 O',
+      games: 7,
+      winsNeeded: 4,
+      aceMatch: true,
+      custom: false,
+      description: '13~14명: 7판 4선 + 에이스 결정전으로 진행합니다.',
+    };
+  }
+  return {
+    key: 'custom',
+    label: '커스텀/모집 중 안내',
+    games: null,
+    winsNeeded: null,
+    aceMatch: false,
+    custom: true,
+    description: '13명 미만은 커스텀 포맷으로 진행하거나 인원을 더 모집 중입니다.',
+  };
+}
+
+/** 명예의 전당 기록 — 회차, 우승 조/조장, MVP, 승점왕, 조원 명단, 기록일 */
+export interface HallOfFameEntry {
+  id: string;
+  clanId: string;
+  leagueId: string | null;
+  /** 회차 (예: '35회') */
+  season: string;
+  championTeamId: string | null;
+  championTeamName: string;
+  championCaptainId: string | null;
+  championCaptainNickname: string;
+  mvpUserId: string | null;
+  mvpNickname: string;
+  pointsKingUserId: string | null;
+  pointsKingNickname: string;
+  pointsKingPoints: number | null;
+  members: { userId: string; nickname: string; teamName?: string }[];
+  recordedBy: string | null;
+  recordedAt: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -926,6 +1923,16 @@ export interface LeagueMatchInfo {
   winnerTeamName: string | null;
   recordedBy: string | null;
   recordedAt: string | null;
+  startedAt: string | null;
+  isDexMatch: boolean;
+  statusType: LeagueMatchStatusType;
+  abandonedTeamId: string | null;
+  disasterScoreDiff: number | null;
+  teamAPlayerIds: string[];
+  teamBPlayerIds: string[];
+  teamAPlayerNames: string[];
+  teamBPlayerNames: string[];
+  source: LeagueMatchSource;
 }
 
 export interface LeagueDetail {
@@ -938,6 +1945,10 @@ export interface LeagueDetail {
   teamCount: number;
   draftMode: DraftMode;
   allowMidLeagueJoin: boolean;
+  draftLastRoundStartTeamIndex: number | null;
+  rules: LeagueRules;
+  endsAt: string | null;
+  removedUserIds: string[];
   status: LeagueStatus;
   createdBy: string;
   createdAt: string;
@@ -950,6 +1961,12 @@ export interface LeagueDetail {
   draft: LeagueDraftInfo;
   matches: LeagueMatchInfo[];
   standings: StandingRow[];
+  /** 6단계: 개인별 자동 계산 포인트·도감 진행도 */
+  playerPoints: PlayerPointsRow[];
+  /** 6단계: 조별 개인 포인트 합산 순위 */
+  teamPlayerPoints: LeagueTeamPointRow[];
+  /** 6단계: 참가 인원 기준 포스트시즌 자동 포맷 */
+  postseason: PostseasonFormat;
   completedMatches: number;
   totalMatches: number;
   championTeamId: string | null;
@@ -1006,6 +2023,8 @@ export function summarizeLeague(state: LeagueState): LeagueSummary {
 export interface LeagueViewOptions {
   viewerId?: string | null;
   viewerRole?: ClanRole | null;
+  /** 깐부 오늘 경기 수 계산 기준 시각 (기본 Date.now()) */
+  nowMs?: number;
 }
 
 export function buildLeagueDetail(state: LeagueState, options: LeagueViewOptions = {}): LeagueDetail {
@@ -1086,6 +2105,12 @@ export function buildLeagueDetail(state: LeagueState, options: LeagueViewOptions
   const matches: LeagueMatchInfo[] = state.matches.map((match) => {
     const teamA = teamById.get(match.teamAId);
     const teamB = teamById.get(match.teamBId);
+    const sideNames = (team: LeagueTeam | undefined, explicitIds: string[] | undefined): string[] => {
+      if (explicitIds && explicitIds.length > 0) return explicitIds.map((id) => nicknameOf(state, id));
+      return (team?.members ?? []).map((m) => m.nickname);
+    };
+    const teamAPlayerIds = match.teamAPlayerIds ?? [];
+    const teamBPlayerIds = match.teamBPlayerIds ?? [];
     return {
       id: match.id,
       round: match.round,
@@ -1100,10 +2125,25 @@ export function buildLeagueDetail(state: LeagueState, options: LeagueViewOptions
       winnerTeamName: match.winnerTeamId ? (teamById.get(match.winnerTeamId)?.name ?? null) : null,
       recordedBy: match.recordedBy,
       recordedAt: match.recordedAt,
+      startedAt: match.startedAt ?? null,
+      isDexMatch: match.isDexMatch === true,
+      statusType: match.statusType ?? 'normal',
+      abandonedTeamId: match.abandonedTeamId ?? null,
+      disasterScoreDiff: match.disasterScoreDiff ?? null,
+      teamAPlayerIds,
+      teamBPlayerIds,
+      teamAPlayerNames: sideNames(teamA, teamAPlayerIds),
+      teamBPlayerNames: sideNames(teamB, teamBPlayerIds),
+      source: match.source ?? 'schedule',
     };
   });
 
   const standings = computeStandings(state);
+  const rules = getLeagueRules(state);
+  const nowMs = options.nowMs ?? Date.now();
+  const playerPoints = calculateLeaguePlayerPoints(state, nowMs);
+  const teamPlayerPoints = calculateLeagueTeamPoints(playerPoints, state);
+  const postseason = getPostseasonFormat(state.participants.length);
   const championTeam = state.championTeamId ? teamById.get(state.championTeamId) : undefined;
   const viewerRole = options.viewerRole ?? null;
   const myTeam = options.viewerId ? teamsSorted.find((t) => t.members.some((m) => m.userId === options.viewerId)) : undefined;
@@ -1118,6 +2158,10 @@ export function buildLeagueDetail(state: LeagueState, options: LeagueViewOptions
     teamCount: state.teamCount,
     draftMode: state.draftMode,
     allowMidLeagueJoin: state.allowMidLeagueJoin,
+    draftLastRoundStartTeamIndex: state.draftLastRoundStartTeamIndex ?? null,
+    rules,
+    endsAt: state.endsAt ?? null,
+    removedUserIds: [...(state.removedUserIds ?? [])],
     status: state.status,
     createdBy: state.createdBy,
     createdAt: state.createdAt,
@@ -1130,6 +2174,9 @@ export function buildLeagueDetail(state: LeagueState, options: LeagueViewOptions
     draft,
     matches,
     standings,
+    playerPoints,
+    teamPlayerPoints,
+    postseason,
     completedMatches: matches.filter((m) => m.status === 'completed').length,
     totalMatches: matches.length,
     championTeamId: state.championTeamId,

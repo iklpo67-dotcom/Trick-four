@@ -24,16 +24,23 @@ import {
   normalizeClanInviteCode,
   normalizeClanTag,
   recordMatchResult as engineRecordMatchResult,
+  resolveLeagueMatch as engineResolveLeagueMatch,
   sanitizeClanName,
   sanitizeOneLine,
   setCaptains as engineSetCaptains,
+  startAutoLeagueMatch as engineStartAutoLeagueMatch,
   startDraft as engineStartDraft,
   summarizeLeague,
   toggleCaptain as engineToggleCaptain,
   updateLeagueSettings as engineUpdateLeagueSettings,
   type ClanRole,
+  type HallOfFameEntry,
   type LeagueDetail,
+  type LeagueMatch,
+  type LeagueRules,
   type LeagueState,
+  type ResolveLeagueMatchInput,
+  type StartAutoLeagueMatchInput,
 } from '@trickfour/game-engine';
 import type { SessionUser } from '../auth/types.js';
 import type {
@@ -72,6 +79,10 @@ function mapLeagueError(error: LeagueError): ClanError {
     case 'NOT_CAPTAIN':
     case 'NOT_YOUR_PICK':
       return new ClanError(403, error.code, error.message);
+    case 'LEAGUE_ENDED':
+    case 'SAME_TEAM_MATCH':
+    case 'PARTNER_LIMIT_EXCEEDED':
+    case 'MAX_GAMES_REACHED':
     case 'INVALID_STATUS':
     case 'ALREADY_JOINED':
     case 'ALREADY_ASSIGNED':
@@ -142,6 +153,9 @@ export interface CreateLeagueInput {
   teamCount?: unknown;
   draftMode?: unknown;
   allowMidLeagueJoin?: unknown;
+  rules?: unknown;
+  draftLastRoundStartTeamIndex?: unknown;
+  endsAt?: unknown;
 }
 
 export interface SetCaptainsInput {
@@ -335,6 +349,7 @@ export class ClanService {
       members: members.map((member) => this.memberInfo(member)),
       requests,
       leagues,
+      hallOfFame: this.hallOfFameOf(db, clan.id),
       myRole,
       isMember,
     };
@@ -344,6 +359,11 @@ export class ClanService {
     const league = db.leagues[leagueId];
     if (!league) throw new ClanError(404, 'LEAGUE_NOT_FOUND', '존재하지 않는 내전 리그입니다.');
     return league;
+  }
+
+  private hallOfFameOf(db: ClanSnapshot, clanId: string): HallOfFameEntry[] {
+    const entries = db.hallOfFame?.[clanId] ?? [];
+    return [...entries].sort((a, b) => b.recordedAt.localeCompare(a.recordedAt));
   }
 
   private leagueDetail(
@@ -591,6 +611,7 @@ export class ClanService {
         for (const [id, league] of Object.entries(db.leagues)) {
           if (league.clanId === clanId) delete db.leagues[id];
         }
+        delete db.hallOfFame?.[clanId];
         return { left: true, dissolved: true };
       }
       db.members[clanId] = members.filter((entry) => entry.userId !== actor.userId);
@@ -690,6 +711,11 @@ export class ClanService {
         teamCount: typeof input.teamCount === 'number' ? input.teamCount : Number.NaN,
         draftMode: input.draftMode === 'linear' ? 'linear' : 'snake',
         allowMidLeagueJoin: input.allowMidLeagueJoin === true,
+        ...(input.rules !== undefined ? { rules: input.rules as Partial<LeagueRules> } : {}),
+        ...(input.draftLastRoundStartTeamIndex !== undefined
+          ? { draftLastRoundStartTeamIndex: input.draftLastRoundStartTeamIndex as number | null }
+          : {}),
+        ...(input.endsAt !== undefined ? { endsAt: input.endsAt as string | null } : {}),
         createdBy: actor.userId,
         now: this.nowIso(),
       });
@@ -794,7 +820,16 @@ export class ClanService {
     });
   }
 
-  updateLeagueSettings(actor: SessionUser, leagueId: string, patch: { allowMidLeagueJoin?: unknown }): LeagueDetail {
+  updateLeagueSettings(
+    actor: SessionUser,
+    leagueId: string,
+    patch: {
+      allowMidLeagueJoin?: unknown;
+      rules?: unknown;
+      draftLastRoundStartTeamIndex?: unknown;
+      endsAt?: unknown;
+    },
+  ): LeagueDetail {
     if (patch.allowMidLeagueJoin !== undefined && typeof patch.allowMidLeagueJoin !== 'boolean') {
       throw new ClanError(400, 'INVALID_INPUT', 'allowMidLeagueJoin 은 true/false 여야 합니다.');
     }
@@ -803,7 +838,14 @@ export class ClanService {
       this.requireManager(db, league.clanId, actor.userId);
       engineUpdateLeagueSettings(
         league,
-        { ...(typeof patch.allowMidLeagueJoin === 'boolean' ? { allowMidLeagueJoin: patch.allowMidLeagueJoin } : {}) },
+        {
+          ...(typeof patch.allowMidLeagueJoin === 'boolean' ? { allowMidLeagueJoin: patch.allowMidLeagueJoin } : {}),
+          ...(patch.rules !== undefined ? { rules: patch.rules as Partial<LeagueRules> } : {}),
+          ...(patch.draftLastRoundStartTeamIndex !== undefined
+            ? { draftLastRoundStartTeamIndex: patch.draftLastRoundStartTeamIndex as number | null }
+            : {}),
+          ...(patch.endsAt !== undefined ? { endsAt: patch.endsAt as string | null } : {}),
+        },
         this.nowIso(),
       );
       return this.leagueDetail(db, league, actor);
@@ -829,6 +871,156 @@ export class ClanService {
         this.nowIso(),
       );
       return this.leagueDetail(db, league, actor);
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 6단계 — 일반/탈주/재난 판정 · 자동 매칭 내부 API · 명예의 전당
+  // -------------------------------------------------------------------------
+
+  /** 일반/탈주/재난 판정 결과 반영 (클랜 관리자) */
+  resolveLeagueMatch(
+    actor: SessionUser,
+    leagueId: string,
+    matchId: string,
+    input: ResolveLeagueMatchInput,
+  ): LeagueDetail {
+    return this.mutate((db) => {
+      const league = this.requireLeague(db, leagueId);
+      this.requireManager(db, league.clanId, actor.userId);
+      engineResolveLeagueMatch(league, matchId, input, actor.userId, this.nowIso());
+      return this.leagueDetail(db, league, actor);
+    });
+  }
+
+  /** 자동 매칭 큐·방 정산에서 쓰는 내부 결과 반영 (인증된 시스템 경로) */
+  resolveLeagueMatchInternal(
+    leagueId: string,
+    matchId: string,
+    input: ResolveLeagueMatchInput,
+    actorId: string,
+    nowIso: string = this.nowIso(),
+  ): LeagueDetail | null {
+    return this.mutate((db) => {
+      const league = db.leagues[leagueId];
+      if (!league) return null;
+      engineResolveLeagueMatch(league, matchId, input, actorId, nowIso);
+      return this.leagueDetail(db, league, null);
+    });
+  }
+
+  /** 리그 상태 스냅샷 (자동 매칭 큐가 규정·팀·경기 기록을 읽는다) */
+  getLeagueSnapshot(leagueId: string): LeagueState {
+    return this.readWithExpiry((db) => this.requireLeague(db, leagueId));
+  }
+
+  /** 자동 매칭으로 만들어진 리그 경기 레코드 시작 */
+  startAutoLeagueMatch(leagueId: string, input: StartAutoLeagueMatchInput): LeagueMatch {
+    return this.mutate((db) => {
+      const league = this.requireLeague(db, leagueId);
+      return engineStartAutoLeagueMatch(league, input, this.nowIso());
+    });
+  }
+
+  /** 명예의 전당 조회 (클랜원·비회원 모두 읽기 가능) */
+  getHallOfFame(clanId: string): { clanId: string; entries: HallOfFameEntry[] } {
+    return this.readWithExpiry((db) => {
+      this.requireClan(db, clanId);
+      return { clanId, entries: this.hallOfFameOf(db, clanId) };
+    });
+  }
+
+  /** 명예의 전당 등록 (클랜 관리자) — 회차·우승 조·조장·MVP·승점왕·조원 명단 */
+  addHallOfFame(
+    actor: SessionUser,
+    clanId: string,
+    input: Record<string, unknown>,
+  ): { entry: HallOfFameEntry; entries: HallOfFameEntry[] } {
+    const season = sanitizeOneLine(typeof input.season === 'string' ? input.season : '', 40);
+    const championTeamName = sanitizeOneLine(typeof input.championTeamName === 'string' ? input.championTeamName : '', 40);
+    if (season.length < 1 || championTeamName.length < 1) {
+      throw new ClanError(400, 'INVALID_INPUT', '회차(season)와 우승 조(championTeamName)는 필수입니다.');
+    }
+    const championCaptainNickname = sanitizeOneLine(
+      typeof input.championCaptainNickname === 'string' ? input.championCaptainNickname : '',
+      24,
+    );
+    const mvpNickname = sanitizeOneLine(typeof input.mvpNickname === 'string' ? input.mvpNickname : '', 24);
+    const pointsKingNickname = sanitizeOneLine(
+      typeof input.pointsKingNickname === 'string' ? input.pointsKingNickname : '',
+      24,
+    );
+    let pointsKingPoints: number | null = null;
+    if (input.pointsKingPoints !== undefined && input.pointsKingPoints !== null && input.pointsKingPoints !== '') {
+      if (
+        typeof input.pointsKingPoints !== 'number' ||
+        !Number.isInteger(input.pointsKingPoints) ||
+        input.pointsKingPoints < -100000 ||
+        input.pointsKingPoints > 100000
+      ) {
+        throw new ClanError(400, 'INVALID_INPUT', '승점왕 점수(pointsKingPoints)는 정수여야 합니다.');
+      }
+      pointsKingPoints = input.pointsKingPoints;
+    }
+    const rawMembers = Array.isArray(input.members) ? input.members : [];
+    if (rawMembers.length > 60) {
+      throw new ClanError(400, 'INVALID_INPUT', '조원 명단은 60명 이하로 입력하세요.');
+    }
+    const members = rawMembers
+      .map((raw) => {
+        if (typeof raw === 'string') {
+          const nickname = sanitizeOneLine(raw, 24);
+          return nickname ? { userId: '', nickname } : null;
+        }
+        if (raw && typeof raw === 'object') {
+          const entry = raw as { userId?: unknown; nickname?: unknown; teamName?: unknown };
+          const nickname = sanitizeOneLine(typeof entry.nickname === 'string' ? entry.nickname : '', 24);
+          if (!nickname) return null;
+          return {
+            userId: sanitizeOneLine(typeof entry.userId === 'string' ? entry.userId : '', 64),
+            nickname,
+            ...(typeof entry.teamName === 'string' && entry.teamName.trim().length > 0
+              ? { teamName: sanitizeOneLine(entry.teamName, 40) }
+              : {}),
+          };
+        }
+        return null;
+      })
+      .filter((entry): entry is { userId: string; nickname: string; teamName?: string } => entry !== null);
+
+    return this.mutate((db) => {
+      const clan = this.requireClan(db, clanId);
+      this.requireManager(db, clanId, actor.userId);
+      const now = this.nowIso();
+      const leagueId = typeof input.leagueId === 'string' && input.leagueId.length > 0 ? input.leagueId : null;
+      const entry: HallOfFameEntry = {
+        id: this.newId(),
+        clanId,
+        leagueId,
+        season,
+        championTeamId: typeof input.championTeamId === 'string' && input.championTeamId.length > 0 ? input.championTeamId : null,
+        championTeamName,
+        championCaptainId:
+          typeof input.championCaptainId === 'string' && input.championCaptainId.length > 0
+            ? input.championCaptainId
+            : null,
+        championCaptainNickname,
+        mvpUserId: typeof input.mvpUserId === 'string' && input.mvpUserId.length > 0 ? input.mvpUserId : null,
+        mvpNickname,
+        pointsKingUserId:
+          typeof input.pointsKingUserId === 'string' && input.pointsKingUserId.length > 0
+            ? input.pointsKingUserId
+            : null,
+        pointsKingNickname,
+        pointsKingPoints,
+        members,
+        recordedBy: actor.userId,
+        recordedAt: now,
+      };
+      db.hallOfFame = db.hallOfFame ?? {};
+      db.hallOfFame[clanId] = [...(db.hallOfFame[clanId] ?? []), entry];
+      clan.updatedAt = now;
+      return { entry, entries: this.hallOfFameOf(db, clanId) };
     });
   }
 

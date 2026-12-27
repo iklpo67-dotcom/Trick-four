@@ -33,6 +33,18 @@ export type CreateRoomResult =
   | { ok: true; room: TableRoom; seat: Seat }
   | { ok: false; code: string; message: string };
 
+export interface LeagueRoomEntrant {
+  userId: string;
+  nickname: string;
+  connectionId: string;
+}
+
+export interface LeagueRoomInput {
+  /** 리그 자동 매칭 2:2 — 팀 A 좌석 0·2, 팀 B 좌석 1·3 */
+  teamA: [LeagueRoomEntrant, LeagueRoomEntrant];
+  teamB: [LeagueRoomEntrant, LeagueRoomEntrant];
+}
+
 export class RoomManager {
   private readonly rooms = new Map<string, TableRoom>();
   private readonly inviteCodes = new Map<string, string>();
@@ -71,6 +83,40 @@ export class RoomManager {
     const added = room.addHuman(user, connectionId);
     if (!added.ok) return added;
     return { ok: true, room, seat: added.seat };
+  }
+
+  /**
+   * 6단계 리그 자동 2:2 페어 매칭 룸 — 같은 조 2명이 한 편이 되어 다른 조 2명과 바로 시작한다.
+   * 매치 준비 절차 없이 startMatch 하며, 정산은 LeagueMatchmakingQueue.handleRoomFinalized 가 받는다.
+   */
+  createLeagueMatchmadeRoom(input: LeagueRoomInput): TableRoom {
+    const room = this.createRoom('custom', null);
+    this.rooms.set(room.id, room);
+    const seats: { entrant: LeagueRoomEntrant; seat: Seat }[] = [
+      { entrant: input.teamA[0], seat: 0 },
+      { entrant: input.teamB[0], seat: 1 },
+      { entrant: input.teamA[1], seat: 2 },
+      { entrant: input.teamB[1], seat: 3 },
+    ];
+    for (const { entrant, seat } of seats) {
+      const added = room.addHuman(
+        { userId: entrant.userId, nickname: entrant.nickname },
+        entrant.connectionId,
+        { seat, ready: true },
+      );
+      if (!added.ok) this.options.onError?.('league_room_add_human_failed', added);
+    }
+    for (const { entrant, seat } of seats) {
+      this.options.send(entrant.connectionId, {
+        type: 'matched',
+        roomId: room.id,
+        mode: 'custom',
+        seat,
+      });
+    }
+    const started = room.startMatch();
+    if (!started.ok) this.options.onError?.('league_room_start_failed', started);
+    return room;
   }
 
   createMatchmadeRoom(group: MatchmadeGroup): TableRoom {

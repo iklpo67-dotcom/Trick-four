@@ -297,3 +297,164 @@ describe('AppController — 체험 모드 상태 전이', () => {
     expect(controller.store.getState().notice?.kind).toBe('error');
   });
 });
+
+describe('6단계 체험 모드 — 자동 2:2 매칭·규정·판정·명예의 전당', () => {
+  function setupActive() {
+    const ctx = { nowMs: Date.parse('2026-12-27T09:00:00.000Z') };
+    const demo = new LocalClanDemo({ now: () => ctx.nowMs });
+    let league = demo.startDefaultLeague();
+    demo.toggleCaptain(DEMO_ME_ID);
+    demo.toggleCaptain('demo-m2');
+    demo.toggleCaptain('demo-m3');
+    league = demo.startDraft();
+    while (league.status === 'DRAFTING') league = demo.draftPick(league.draft.pool[0]!.userId);
+    expect(league.status).toBe('ACTIVE');
+    return { demo, ctx, league };
+  }
+
+  it('혼자 대기 → 같은 조 자동 페어 결성 → 다른 조와 2:2 매칭 → 결과 입력 시 개인 승점·도감 자동 갱신', () => {
+    const { demo, ctx } = setupActive();
+    const initial = demo.leagueQueueSnapshot();
+    expect(initial).toMatchObject({ priorityQueueMinutes: 15, pairs: [], solos: [], myEntry: null });
+    expect(initial.rules).toMatchObject({ maxGamesPerPartnerPerDay: 2, maxGamesPerPlayer: 80 });
+
+    const joined = demo.joinLeagueQueue({ mode: 'solo', isDexMatch: true });
+    expect(joined.matched).toHaveLength(1);
+    const info = joined.matched[0]!;
+    expect(info.isDexMatch).toBe(true);
+    expect(info.teamAName).not.toBe(info.teamBName);
+    expect(joined.queue.myEntry).toBeNull();
+
+    const auto = joined.league.matches.find((m) => m.source === 'auto')!;
+    expect(auto).toMatchObject({
+      status: 'scheduled',
+      isDexMatch: true,
+      teamAName: info.teamAName,
+      teamBName: info.teamBName,
+    });
+    expect(auto.teamAPlayerIds.length).toBe(2);
+    expect(auto.teamBPlayerIds.length).toBe(2);
+    expect(auto.startedAt).not.toBeNull();
+
+    const completed = demo.resolveLeagueMatch(auto.id, { type: 'normal', scoreA: 100, scoreB: 80 });
+    const done = completed.matches.find((m) => m.id === auto.id)!;
+    expect(done).toMatchObject({ status: 'completed', statusType: 'normal' });
+    const mine = completed.playerPoints.find((row) => row.userId === DEMO_ME_ID)!;
+    expect(mine.gamesPlayed).toBe(1);
+    expect(mine.dexProgressLabel).toBe('1/1');
+    expect(mine.dexBonus).toBe(10);
+    expect(mine.wins + mine.losses).toBe(1);
+    expect(mine.basePoints).toBe(mine.wins === 1 ? 3 : -1);
+    expect(mine.totalPoints).toBe(mine.wins === 1 ? 13 : 9);
+    expect(completed.teamPlayerPoints.length).toBeGreaterThanOrEqual(2);
+    expect(completed.postseason.label).toBe('커스텀/모집 중 안내');
+
+    // 선대기 시간 경과 표시 (17분 이상이면 priority)
+    ctx.nowMs += 18 * 60_000;
+    demo.joinLeagueQueue({ mode: 'solo' });
+    const waiting = demo.leagueQueueSnapshot();
+    expect(waiting.myEntry).toBeNull(); // 체험 모드도 상대 1페어가 있어 즉시 매칭됨
+  });
+
+  it('깐부 하루 1회 block: 1판 후 같은 파트너 재대기 차단, penalty 로 바꾸면 경고와 함께 승 -8 페널티 계산', () => {
+    const { demo } = setupActive();
+    demo.updateLeagueSettings({ rules: { maxGamesPerPartnerPerDay: 1, partnerLimitMode: 'block' } });
+    const first = demo.joinLeagueQueue({ mode: 'solo' });
+    expect(first.matched).toHaveLength(1);
+    const matchId = first.matched[0]!.matchId;
+    // 내가 이기든 지든 상관없이 강제로 내 팀 승리로 만든다: teamA/teamB 확인
+    const match = first.league.matches.find((m) => m.id === matchId)!;
+    const myTeamId = first.league.teams.find((t) => t.members.some((m) => m.userId === DEMO_ME_ID))!.id;
+    const wins = match.teamAId === myTeamId;
+    const afterFirst = demo.resolveLeagueMatch(matchId, {
+      type: 'normal',
+      scoreA: wins ? 100 : 70,
+      scoreB: wins ? 70 : 100,
+    });
+    const mineAfterOne = afterFirst.playerPoints.find((row) => row.userId === DEMO_ME_ID)!;
+    expect(mineAfterOne.gamesPlayed).toBe(1);
+    expect(mineAfterOne.totalPoints).toBe(13); // 승 +3 + 2인 조 도감 +10
+
+    expect(() => demo.joinLeagueQueue({ mode: 'solo' })).toThrow(/깐부 하루 1회 제한/);
+
+    demo.updateLeagueSettings({ rules: { partnerLimitMode: 'penalty' } });
+    const second = demo.joinLeagueQueue({ mode: 'solo' });
+    expect(second.matched).toHaveLength(1);
+    const secondInfo = second.matched[0]!;
+    expect(secondInfo.warnings.join(' ')).toContain('페널티');
+    const match2 = second.league.matches.find((m) => m.id === secondInfo.matchId)!;
+    const wins2 = match2.teamAId === myTeamId;
+    const afterSecond = demo.resolveLeagueMatch(secondInfo.matchId, {
+      type: 'normal',
+      scoreA: wins2 ? 100 : 60,
+      scoreB: wins2 ? 60 : 100,
+    });
+    const mineAfterTwo = afterSecond.playerPoints.find((row) => row.userId === DEMO_ME_ID)!;
+    expect(mineAfterTwo.gamesPlayed).toBe(2);
+    expect(mineAfterTwo.partnerDailyCounts[0]).toMatchObject({ count: 2, limit: 1, overLimit: true });
+    // 내 팀이 이기도록 점수를 넣었으므로 2회째 승리 결과가 +3 대신 -8 로 대체된다 (조정액 -11)
+    expect(mineAfterTwo.partnerPenalty).toBe(-11);
+    expect(mineAfterTwo.totalPoints).toBe(5);
+  });
+
+  it('개인 최대 판수 1판 block: 1판 후 재대기 차단', () => {
+    const { demo } = setupActive();
+    demo.updateLeagueSettings({ rules: { maxGamesPerPlayer: 1, maxGamesMode: 'block' } });
+    const first = demo.joinLeagueQueue({ mode: 'solo' });
+    expect(first.matched).toHaveLength(1);
+    demo.resolveLeagueMatch(first.matched[0]!.matchId, { type: 'normal', scoreA: 100, scoreB: 90 });
+    expect(() => demo.joinLeagueQueue({ mode: 'solo' })).toThrow(/개인 최대 1판 도달/);
+  });
+
+  it('탈주 몰수·재난 무효 판정과 명예의 전당 예시/등록', () => {
+    const { demo } = setupActive();
+    const joined = demo.joinLeagueQueue({ mode: 'solo' });
+    const matchId = joined.matched[0]!.matchId;
+    const match = joined.league.matches.find((m) => m.id === matchId)!;
+    const leagueId = joined.league.id;
+
+    const voided = demo.resolveLeagueMatch(matchId, {
+      type: 'disaster',
+      disasterScoreDiff: 100,
+      scoreA: 200,
+      scoreB: 100,
+    });
+    expect(voided.matches.find((m) => m.id === matchId)).toMatchObject({ statusType: 'void_disaster', winnerTeamId: null });
+    expect(voided.standings.every((row) => row.played === 0)).toBe(true);
+    expect(voided.playerPoints.every((row) => row.gamesPlayed === 0)).toBe(true);
+
+    const forfeit = demo.resolveLeagueMatch(matchId, {
+      type: 'forfeit',
+      abandonedTeamId: match.teamAId,
+    });
+    expect(forfeit.matches.find((m) => m.id === matchId)).toMatchObject({
+      statusType: 'forfeit',
+      abandonedTeamId: match.teamAId,
+      winnerTeamId: match.teamBId,
+    });
+    expect(forfeit.standings.find((row) => row.teamId === match.teamBId)?.wins).toBe(1);
+    void leagueId;
+
+    const hof = demo.clanDetail().hallOfFame;
+    expect(hof).toHaveLength(2);
+    expect(hof[0]).toMatchObject({ season: '34회', championTeamName: '계전기 조', pointsKingNickname: '길현(나)' });
+    const updated = demo.addHallOfFame({
+      season: ' 35회 ',
+      championTeamName: ' 차단기헌터 조 ',
+      championCaptainNickname: '차단기헌터',
+      mvpNickname: '배선장인',
+      pointsKingNickname: '길현(나)',
+      pointsKingPoints: 41,
+      members: [{ nickname: '차단기헌터' }, { nickname: '배선장인' }, { nickname: '  ' }],
+    });
+    expect(updated).toHaveLength(3);
+    expect(updated[0]).toMatchObject({
+      season: '35회',
+      championTeamName: '차단기헌터 조',
+      championCaptainNickname: '차단기헌터',
+      pointsKingPoints: 41,
+    });
+    expect(updated[0]!.members.map((m) => m.nickname)).toEqual(['차단기헌터', '배선장인']);
+    expect(demo.clanDetail().hallOfFame[0]!.season).toBe('35회');
+  });
+});

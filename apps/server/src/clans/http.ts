@@ -19,19 +19,27 @@
  *   POST   /leagues/:leagueId/draft/pick            팀원 지명 { userId }
  *   POST   /leagues/:leagueId/matches/:matchId/result  경기 결과 입력·수정 { scoreA, scoreB }
  *   POST   /leagues/:leagueId/complete              리그 종료(조기/최종)
- *   PATCH  /leagues/:leagueId/settings              { allowMidLeagueJoin }
+ *   PATCH  /leagues/:leagueId/settings              { allowMidLeagueJoin, rules, draftLastRoundStartTeamIndex, endsAt }
  *   POST   /leagues/:leagueId/teams/:teamId/members 진행 중 새 클랜원 팀 추가 { userId }
+ *   POST   /leagues/:leagueId/queue/join             자동 2:2 페어 매칭 대기 { mode, partnerId?, isDexMatch? }
+ *   POST   /leagues/:leagueId/queue/leave            자동 매칭 대기 취소
+ *   GET    /leagues/:leagueId/queue                  선대기 큐 현황
+ *   POST   /leagues/:leagueId/matches/:matchId/resolve 일반/탈주/재난 판정 반영
+ *   GET    /clans/:id/hall-of-fame                   명예의 전당 조회
+ *   POST   /clans/:id/hall-of-fame                   명예의 전당 등록
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AuthenticateResult } from '../auth/session.js';
 import type { SessionUser } from '../auth/types.js';
 import { ClanError, type ClanService } from './service.js';
+import type { LeagueMatchmakingQueue } from './leagueQueue.js';
 
 const MAX_CLAN_BODY_BYTES = 16 * 1024;
 
 export interface ClanHttpContext {
   service: ClanService;
+  leagueQueue: LeagueMatchmakingQueue;
   authenticate: (token: string | null | undefined) => AuthenticateResult;
   logger?: (level: 'info' | 'warn' | 'error', message: string, detail?: unknown) => void;
 }
@@ -244,6 +252,9 @@ const ROUTES: RouteDef[] = [
         teamCount: b.teamCount,
         draftMode: b.draftMode,
         allowMidLeagueJoin: b.allowMidLeagueJoin,
+        rules: b.rules,
+        draftLastRoundStartTeamIndex: b.draftLastRoundStartTeamIndex,
+        endsAt: b.endsAt,
       });
       sendJson(route.res, 201, { league });
     },
@@ -341,6 +352,9 @@ const ROUTES: RouteDef[] = [
       const b = await body(route);
       const league = route.ctx.service.updateLeagueSettings(actor, decode(route.params[0]!), {
         allowMidLeagueJoin: b.allowMidLeagueJoin,
+        rules: b.rules,
+        draftLastRoundStartTeamIndex: b.draftLastRoundStartTeamIndex,
+        endsAt: b.endsAt,
       });
       sendJson(route.res, 200, { league });
     },
@@ -358,6 +372,82 @@ const ROUTES: RouteDef[] = [
         b.userId,
       );
       sendJson(route.res, 200, { league });
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/leagues\/([^/]+)\/queue\/join$/,
+    handler: async (route) => {
+      const actor = requiredUser(route);
+      const b = await body(route);
+      const leagueId = decode(route.params[0]!);
+      const result = route.ctx.leagueQueue.join(actor, leagueId, {
+        mode: b.mode,
+        partnerId: b.partnerId,
+        isDexMatch: b.isDexMatch,
+      });
+      const league = route.ctx.service.getLeague(leagueId, actor);
+      sendJson(route.res, 200, { ...result, league });
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/leagues\/([^/]+)\/queue\/leave$/,
+    handler: (route) => {
+      const actor = requiredUser(route);
+      const leagueId = decode(route.params[0]!);
+      const queue = route.ctx.leagueQueue.leave(actor, leagueId);
+      const league = route.ctx.service.getLeague(leagueId, actor);
+      sendJson(route.res, 200, { queue, league });
+    },
+  },
+  {
+    method: 'GET',
+    pattern: /^\/leagues\/([^/]+)\/queue$/,
+    handler: (route) => {
+      const viewer = optionalUser(route);
+      const queue = route.ctx.leagueQueue.snapshot(decode(route.params[0]!), viewer?.userId ?? null);
+      sendJson(route.res, 200, { queue });
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/leagues\/([^/]+)\/matches\/([^/]+)\/resolve$/,
+    handler: async (route) => {
+      const actor = requiredUser(route);
+      const b = await body(route);
+      const league = route.ctx.service.resolveLeagueMatch(
+        actor,
+        decode(route.params[0]!),
+        decode(route.params[1]!),
+        {
+          type: b.type as 'normal' | 'forfeit' | 'disaster' | undefined,
+          scoreA: b.scoreA,
+          scoreB: b.scoreB,
+          abandonedTeamId: b.abandonedTeamId,
+          disasterScoreDiff: b.disasterScoreDiff,
+          leadingTeamId: b.leadingTeamId,
+        },
+      );
+      sendJson(route.res, 200, { league });
+    },
+  },
+  {
+    method: 'GET',
+    pattern: /^\/clans\/([^/]+)\/hall-of-fame$/,
+    handler: (route) => {
+      const result = route.ctx.service.getHallOfFame(decode(route.params[0]!));
+      sendJson(route.res, 200, result);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/clans\/([^/]+)\/hall-of-fame$/,
+    handler: async (route) => {
+      const actor = requiredUser(route);
+      const b = await body(route);
+      const result = route.ctx.service.addHallOfFame(actor, decode(route.params[0]!), b);
+      sendJson(route.res, 201, result);
     },
   },
 ];

@@ -6,15 +6,21 @@ import { describe, expect, it } from 'vitest';
 
 import {
   ClanApiError,
+  addHallOfFame,
   addLeagueTeamMember,
   createClan,
   createClanLeague,
   decideClanJoinRequest,
   draftLeaguePick,
   fetchClanList,
+  fetchHallOfFame,
   fetchLeague,
+  fetchLeagueQueue,
   joinClan,
+  joinLeagueQueue,
+  leaveLeagueQueue,
   recordLeagueMatch,
+  resolveLeagueMatch,
   setLeagueCaptain,
   updateClanMember,
   updateClanNotice,
@@ -208,5 +214,64 @@ describe('clanApi — 내전 리그', () => {
     expect(error).toBeInstanceOf(ClanApiError);
     expect((error as ClanApiError).status).toBe(0);
     expect((error as ClanApiError).code).toBe('NETWORK_ERROR');
+  });
+});
+
+describe('clanApi — 6단계 자동 매칭·판정·명예의 전당', () => {
+  it('큐 참여/이탈/조회·판정·명예의 전당 경로와 본문을 정확히 호출한다', async () => {
+    const { fetchImpl, calls } = mockFetch(() => ({
+      ok: true,
+      status: 200,
+      body: { queue: { pairs: [], solos: [], myEntry: null }, matched: [], warnings: [], league: { id: 'L1' } },
+    }));
+    await joinLeagueQueue(BASE, TOKEN, 'L1', { mode: 'pair', partnerId: 'u2', isDexMatch: true }, fetchImpl);
+    expect(calls[0]!.method).toBe('POST');
+    expect(calls[0]!.url).toBe('http://localhost:2567/leagues/L1/queue/join');
+    expect(JSON.parse(calls[0]!.body!)).toEqual({ mode: 'pair', partnerId: 'u2', isDexMatch: true });
+
+    await leaveLeagueQueue(BASE, TOKEN, 'L1', fetchImpl);
+    expect(calls[1]!.method).toBe('POST');
+    expect(calls[1]!.url).toBe('http://localhost:2567/leagues/L1/queue/leave');
+
+    await fetchLeagueQueue(BASE, TOKEN, 'L1', fetchImpl);
+    expect(calls[2]!.method).toBe('GET');
+    expect(calls[2]!.url).toBe('http://localhost:2567/leagues/L1/queue');
+
+    await resolveLeagueMatch(BASE, TOKEN, 'L1', 'm1', { type: 'disaster', disasterScoreDiff: 500, leadingTeamId: 't1' }, fetchImpl);
+    expect(calls[3]!.method).toBe('POST');
+    expect(calls[3]!.url).toBe('http://localhost:2567/leagues/L1/matches/m1/resolve');
+    expect(JSON.parse(calls[3]!.body!)).toEqual({ type: 'disaster', disasterScoreDiff: 500, leadingTeamId: 't1' });
+
+    const hofHandler = mockFetch((call) => ({
+      ok: true,
+      status: call.method === 'POST' ? 201 : 200,
+      body: call.method === 'POST'
+        ? { entry: { id: 'h1', season: '35회' }, entries: [{ id: 'h1', season: '35회' }] }
+        : { clanId: 'c1', entries: [{ id: 'h1', season: '35회' }] },
+    }));
+    const added = await addHallOfFame(
+      BASE,
+      TOKEN,
+      'c1',
+      {
+        season: '35회',
+        championTeamName: '차단기 조',
+        championCaptainNickname: '불꽃전기',
+        mvpNickname: '배선장인',
+        pointsKingNickname: '길현',
+        pointsKingPoints: 42,
+        members: [{ nickname: '불꽃전기' }],
+      },
+      hofHandler.fetchImpl,
+    );
+    expect(hofHandler.calls[0]!.method).toBe('POST');
+    expect(hofHandler.calls[0]!.url).toBe('http://localhost:2567/clans/c1/hall-of-fame');
+    expect(JSON.parse(hofHandler.calls[0]!.body!)).toMatchObject({ season: '35회', pointsKingPoints: 42 });
+    expect(added.entries).toHaveLength(1);
+    const list = await fetchHallOfFame(BASE, null, 'c1', hofHandler.fetchImpl);
+    expect(hofHandler.calls[1]!.method).toBe('GET');
+    expect(hofHandler.calls[1]!.url).toBe('http://localhost:2567/clans/c1/hall-of-fame');
+    expect(hofHandler.calls[1]!.headers?.authorization).toBeUndefined();
+    expect(list.entries[0]).toMatchObject({ season: '35회' });
   });
 });

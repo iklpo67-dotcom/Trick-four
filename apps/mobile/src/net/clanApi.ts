@@ -6,15 +6,23 @@
 import { toHttpUrl } from './config';
 import type { FetchLike } from './session';
 import type {
+  AddHallOfFameRequest,
+  AddHallOfFameResponse,
   ClanDetail,
   ClanJoinRequestInfo,
   ClanListResponse,
   ClanRole,
   CreateClanRequest,
   CreateLeagueRequest,
+  HallOfFameListResponse,
   JoinClanResponse,
+  JoinLeagueQueueRequest,
   LeagueDetail,
+  LeagueQueueJoinResponse,
+  LeagueQueueLeaveResponse,
+  LeagueQueueSnapshot,
   LeaveClanResponse,
+  ResolveLeagueMatchRequest,
 } from './clanProtocol';
 
 export class ClanApiError extends Error {
@@ -311,7 +319,12 @@ export async function updateLeagueSettings(
   serverUrl: string,
   token: string,
   leagueId: string,
-  patch: { allowMidLeagueJoin?: boolean },
+  patch: {
+    allowMidLeagueJoin?: boolean;
+    rules?: CreateLeagueRequest['rules'];
+    draftLastRoundStartTeamIndex?: number | null;
+    endsAt?: string | null;
+  },
   fetchImpl?: FetchLike,
 ): Promise<LeagueDetail> {
   const data = await requestJson<{ league: LeagueDetail }>(
@@ -338,6 +351,95 @@ export async function addLeagueTeamMember(
     fetchImpl,
   );
   return data.league;
+}
+
+// ---------------------------------------------------------------------------
+// 6단계 — 자동 2:2 페어 매칭 · 판정 · 명예의 전당
+// ---------------------------------------------------------------------------
+
+export async function joinLeagueQueue(
+  serverUrl: string,
+  token: string,
+  leagueId: string,
+  input: JoinLeagueQueueRequest,
+  fetchImpl?: FetchLike,
+): Promise<LeagueQueueJoinResponse> {
+  return requestJson<LeagueQueueJoinResponse>(
+    serverUrl,
+    `/leagues/${seg(leagueId)}/queue/join`,
+    { method: 'POST', token, body: input },
+    fetchImpl,
+  );
+}
+
+export async function leaveLeagueQueue(
+  serverUrl: string,
+  token: string,
+  leagueId: string,
+  fetchImpl?: FetchLike,
+): Promise<LeagueQueueLeaveResponse> {
+  return requestJson<LeagueQueueLeaveResponse>(
+    serverUrl,
+    `/leagues/${seg(leagueId)}/queue/leave`,
+    { method: 'POST', token },
+    fetchImpl,
+  );
+}
+
+export async function fetchLeagueQueue(
+  serverUrl: string,
+  token: string | null,
+  leagueId: string,
+  fetchImpl?: FetchLike,
+): Promise<LeagueQueueSnapshot> {
+  const data = await requestJson<{ queue: LeagueQueueSnapshot }>(
+    serverUrl,
+    `/leagues/${seg(leagueId)}/queue`,
+    { token },
+    fetchImpl,
+  );
+  return data.queue;
+}
+
+export async function resolveLeagueMatch(
+  serverUrl: string,
+  token: string,
+  leagueId: string,
+  matchId: string,
+  input: ResolveLeagueMatchRequest,
+  fetchImpl?: FetchLike,
+): Promise<LeagueDetail> {
+  const data = await requestJson<{ league: LeagueDetail }>(
+    serverUrl,
+    `/leagues/${seg(leagueId)}/matches/${seg(matchId)}/resolve`,
+    { method: 'POST', token, body: input },
+    fetchImpl,
+  );
+  return data.league;
+}
+
+export async function fetchHallOfFame(
+  serverUrl: string,
+  token: string | null,
+  clanId: string,
+  fetchImpl?: FetchLike,
+): Promise<HallOfFameListResponse> {
+  return requestJson<HallOfFameListResponse>(serverUrl, `/clans/${seg(clanId)}/hall-of-fame`, { token }, fetchImpl);
+}
+
+export async function addHallOfFame(
+  serverUrl: string,
+  token: string,
+  clanId: string,
+  input: AddHallOfFameRequest,
+  fetchImpl?: FetchLike,
+): Promise<AddHallOfFameResponse> {
+  return requestJson<AddHallOfFameResponse>(
+    serverUrl,
+    `/clans/${seg(clanId)}/hall-of-fame`,
+    { method: 'POST', token, body: input },
+    fetchImpl,
+  );
 }
 
 export type { ClanJoinRequestInfo };
