@@ -1,0 +1,50 @@
+# =============================================================================
+# 트릭포(TrickFour) 게임 서버 — Fly.io 배포 설정 예시 (4단계)
+#
+# 사용법 (저장소 루트에서):
+#   fly launch --config apps/server/fly.toml --no-deploy --name trickfour-server
+#   fly secrets set SESSION_SECRET=... SUPABASE_URL=... SUPABASE_SERVICE_ROLE_KEY=... SUPABASE_JWT_SECRET=...
+#   fly deploy . --config apps/server/fly.toml
+#
+# - 빌드 컨텍스트는 저장소 루트(`.`), Dockerfile 경로는 이 파일 옆의 Dockerfile.
+# - 시크릿은 여기 적지 않고 `fly secrets set`(환경변수)로만 넣는다. 자세한 절차는 docs/DEPLOY.md.
+# - WebSocket(ws) 장기 연결을 쓰므로 min_machines_running = 1 로 콜드 스타트를 줄인다.
+#   (비용을 더 줄이려면 0으로 두고 auto_stop_machines = "stop" 유지)
+# =============================================================================
+
+app = "trickfour-server"
+primary_region = "nrt"          # 도쿄 (한국 사용자 지연 최소). 싱가포르를 쓰려면 "sin"
+
+kill_signal = "SIGTERM"
+kill_timeout = "15s"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  NODE_ENV = "production"
+  HOST = "0.0.0.0"
+  PORT = "2567"
+  ALLOW_GUESTS = "true"
+  SUPABASE_JWT_AUDIENCE = "authenticated"
+  # 아래 시크릿은 fly secrets set 으로만 설정 (비워 두면 인메모리 저장소로 기동)
+  #   SESSION_SECRET, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_JWT_SECRET
+
+[http_service]
+  internal_port = 2567
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ["app"]
+
+[[http_service.checks]]
+  interval = "30s"
+  timeout = "5s"
+  grace_period = "15s"
+  method = "GET"
+  path = "/health"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

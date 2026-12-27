@@ -47,10 +47,25 @@ export function maskedWsUrl(serverUrl: string): string {
 
 /**
  * 플랫폼별 기본 서버 주소.
+ * - EXPO_PUBLIC_SERVER_URL(빌드 환경변수)이 있으면 그것을 우선 사용한다 (운영 URL 전환 — docs/DEPLOY.md)
  * - Android 에뮬레이터: 호스트 PC의 localhost는 10.0.2.2
  * - iOS 시뮬레이터 / 웹: localhost
  * - 실기기(Expo Go): PC의 LAN IP (예: http://192.168.0.10:2567)를 설정 화면에서 입력
  */
-export function defaultServerUrl(platformOS: string): string {
+export function defaultServerUrl(platformOS: string, configuredUrl?: string | null): string {
+  if (configuredUrl !== undefined && configuredUrl !== null && configuredUrl.trim().length > 0) {
+    try {
+      return normalizeServerUrl(configuredUrl);
+    } catch {
+      // 잘못된 환경변수는 무시하고 플랫폼 기본값을 사용한다
+    }
+  }
   return platformOS === 'android' ? 'http://10.0.2.2:2567' : 'http://localhost:2567';
+}
+
+/** 빌드 시 주입되는 운영 서버 주소 (Expo: EXPO_PUBLIC_ 접두사 환경변수는 번들에 인라인된다) */
+export function configuredServerUrl(): string | null {
+  // Expo/Metro 가 번들 시점에 `process.env.EXPO_PUBLIC_SERVER_URL` 리터럴을 치환한다.
+  const value = typeof process !== 'undefined' ? process.env?.EXPO_PUBLIC_SERVER_URL : undefined;
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
 }

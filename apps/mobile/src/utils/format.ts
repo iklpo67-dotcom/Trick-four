@@ -69,6 +69,15 @@ export function shortId(id: string, head = 6, tail = 4): string {
   return `${id.slice(0, head)}…${id.slice(-tail)}`;
 }
 
+/**
+ * 리더보드 행의 표시 이름 — 서버가 준 nickname이 있으면 그것을, 없으면 profileId 축약을 보여준다.
+ * (로컬 저장소·구버전 서버처럼 닉네임이 없는 응답의 fallback)
+ */
+export function leaderboardDisplayName(row: { profileId: string; nickname?: string | null }): string {
+  const nickname = typeof row.nickname === 'string' ? row.nickname.trim() : '';
+  return nickname.length > 0 ? nickname : shortId(row.profileId, 8, 4);
+}
+
 /** 팀 라벨 (시청자 기준) */
 export function teamRelation(youSeat: number, seat: number): 'self' | 'partner' | 'opponent' {
   if (seat === youSeat) return 'self';

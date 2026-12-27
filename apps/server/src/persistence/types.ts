@@ -82,13 +82,29 @@ export interface FinalizeOutcome {
 
 export interface LeaderboardRow {
   profileId: string;
+  /** 표시 이름 (Supabase 등 원격 저장소에서만 제공. 로컬 저장소는 null) */
+  nickname?: string | null;
   mmr: number;
   gamesPlayed: number;
   wins: number;
   peakMmr: number;
 }
 
+/** 저장소 종류 (헬스 체크·로그 표기용) */
+export type StoreKind = 'memory' | 'json' | 'supabase';
+
+/** 계정 삭제 결과 (DELETE /account 응답으로 그대로 노출) */
+export interface AccountDeletionResult {
+  deleted: boolean;
+  profileId: string;
+  deletedAt: string;
+  /** 익명화(profile_id null, 닉네임 '탈퇴한 사용자')한 매치 참가 기록 수 */
+  anonymizedMatches: number;
+}
+
 export interface MatchStore {
+  /** 저장소 종류 */
+  readonly kind?: StoreKind;
   getRating(profileId: string): RatingRecord;
   saveRating(rating: RatingRecord): void;
   getLeaderboard(limit?: number): LeaderboardRow[];
@@ -100,4 +116,15 @@ export interface MatchStore {
   finalizeMatch(settlement: FinalizeSettlement): FinalizeOutcome;
   getFinalizeOutcome(matchId: string): FinalizeOutcome | null;
   getRatingEvents(profileId: string): RatingEventRecord[];
+  /**
+   * 계정 삭제 — 레이팅·이력·프로필을 파기하고 매치 참가 기록은 익명화한다.
+   * (Supabase 구현은 delete_account RPC, 로컬 구현은 스냅샷 정리)
+   */
+  deleteAccount(profileId: string): Promise<AccountDeletionResult>;
+  /** 원격 저장소의 최신 리더보드(닉네임 포함). 없으면 동기 getLeaderboard 사용 */
+  fetchLeaderboard?(limit?: number): Promise<LeaderboardRow[]>;
+  /** 원격 저장소 초기 적재 (Supabase 등). 서버 기동 시 1회 호출 */
+  initialize?(): Promise<void>;
+  /** 대기 중인 비동기 쓰기 완료 대기 */
+  flush?(): Promise<void>;
 }

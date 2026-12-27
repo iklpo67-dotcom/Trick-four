@@ -1,8 +1,8 @@
 {
   "name": "@trickfour/mobile",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
-  "description": "트릭포 (TrickFour) Expo(React Native) 모바일 앱 UI 프로토타입 — 온라인 대전 + 오프라인 AI 연습 (3단계)",
+  "description": "트릭포 (TrickFour) Expo(React Native) 모바일 앱 — 온라인 대전 + 오프라인 AI 연습 (4단계)",
   "main": "index.ts",
   "scripts": {
     "start": "expo start",
@@ -12,7 +12,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "export:web": "expo export --platform web --output-dir dist-web --max-workers 1"
+    "export:web": "expo export --platform web --output-dir dist-web --max-workers 1",
+    "assets:generate": "python3 scripts/generate_brand_assets.py"
   },
   "dependencies": {
     "@expo/metro-runtime": "~58.0.19",

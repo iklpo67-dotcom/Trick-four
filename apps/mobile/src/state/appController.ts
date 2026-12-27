@@ -8,9 +8,15 @@
 import type { Seat } from '@trickfour/game-engine';
 import { Platform, Vibration } from 'react-native';
 
-import { defaultServerUrl, normalizeServerUrl, toWsUrl } from '../net/config';
+import { configuredServerUrl, defaultServerUrl, normalizeServerUrl, toWsUrl } from '../net/config';
 import type { ClientAction, PublicUser } from '../net/protocol';
-import { fetchHealth, fetchLeaderboard, requestGuestSession } from '../net/session';
+import {
+  AccountDeleteError,
+  fetchHealth,
+  fetchLeaderboard,
+  requestAccountDeletion,
+  requestGuestSession,
+} from '../net/session';
 import { TrickFourSocket, type SocketStatus } from '../net/socket';
 import { createDefaultStorage } from '../net/storage';
 import { STORAGE_KEYS, loadJson, saveJson, type StorageAdapter } from '../net/storageCore';
@@ -65,7 +71,7 @@ export class AppController {
   private requeue: { mode: 'casual' | 'ranked'; allowBotFill: boolean } | null = null;
 
   constructor() {
-    this.store = createStore(createInitialState(defaultServerUrl(Platform.OS)));
+    this.store = createStore(createInitialState(defaultServerUrl(Platform.OS, configuredServerUrl())));
   }
 
   // -------------------------------------------------------------------------
@@ -637,8 +643,13 @@ export class AppController {
     }
   }
 
-  /** 기기의 게스트 데이터(토큰·전적·설정) 삭제 — 4단계 서버 계정 삭제 전 임시 로컬 정리 */
-  async clearLocalData(): Promise<void> {
+  /**
+   * 기기의 게스트 데이터(토큰·전적·설정) 삭제.
+   * @param options.notice 삭제 후 띄울 공지 (기본: 로컬 데이터 삭제 안내)
+   * @param options.keepRoute 현재 화면 유지 여부 (설정 화면에서 호출하면 true)
+   */
+  async clearLocalData(options: { notice?: string; keepRoute?: boolean } = {}): Promise<void> {
+    const route = this.store.getState().route;
     this.disposeSocket();
     this.clearOfflineTimers();
     this.offline = null;
@@ -650,8 +661,55 @@ export class AppController {
     }
     const serverUrl = this.store.getState().settings.serverUrl;
     const storageKind = this.store.getState().storageKind;
-    this.store.setState({ ...createInitialState(serverUrl), hydrated: true, storageKind });
-    this.showNotice('이 기기의 게스트 데이터를 삭제했습니다.', 'success');
+    this.store.setState({
+      ...createInitialState(serverUrl),
+      hydrated: true,
+      storageKind,
+      ...(options.keepRoute && route === 'settings' ? { route: 'settings' as const } : {}),
+    });
+    this.showNotice(options.notice ?? '이 기기의 게스트 데이터를 삭제했습니다.', 'success');
+  }
+
+  /**
+   * 계정 삭제 (설정 → 계정 삭제).
+   * - 로그인 세션 토큰이 있으면 서버 DELETE /account 로 서버 계정(레이팅·전적 익명화)을 삭제한 뒤
+   *   이 기기의 저장 데이터(토큰·전적·설정)를 지운다.
+   * - 토큰이 없으면(오프라인/미연결) 이 기기의 게스트 데이터만 삭제한다.
+   * - 구버전 서버(404/405)·이미 만료된 토큰(401)은 로컬 정리로 이어가고, 네트워크 오류는 로컬을 지우지 않고 안내한다.
+   */
+  async deleteAccount(): Promise<{ ok: boolean; message: string; serverDeleted: boolean }> {
+    const state = this.store.getState();
+    const token = state.token;
+    const serverUrl = state.settings.serverUrl;
+    let serverDeleted = false;
+    let notice = '이 기기의 게스트 데이터를 삭제했습니다.';
+
+    if (token) {
+      try {
+        await requestAccountDeletion(serverUrl, token);
+        serverDeleted = true;
+        notice = '서버 계정과 이 기기의 데이터를 삭제했습니다. 새로 시작하면 새 계정(MMR 1200)으로 발급됩니다.';
+      } catch (error) {
+        if (error instanceof AccountDeleteError && (error.unsupported || error.status === 401)) {
+          notice =
+            error.unsupported
+              ? '서버가 계정 삭제를 지원하지 않아 이 기기의 데이터만 삭제했습니다.'
+              : '이미 만료된 세션이라 이 기기의 데이터만 삭제했습니다.';
+        } else {
+          const message =
+            error instanceof AccountDeleteError
+              ? error.message
+              : messageOf(error, '계정을 삭제하지 못했습니다.');
+          this.showNotice(`계정을 삭제하지 못했습니다. ${message}`, 'error');
+          return { ok: false, message, serverDeleted: false };
+        }
+      }
+    } else {
+      notice = '연결된 서버 계정이 없어 이 기기의 게스트 데이터만 삭제했습니다.';
+    }
+
+    await this.clearLocalData({ notice, keepRoute: true });
+    return { ok: true, message: notice, serverDeleted };
   }
 
   /** 다음 라운드 시작 (오프라인에서는 엔진 beginNextRound, 온라인은 액션 전송) */

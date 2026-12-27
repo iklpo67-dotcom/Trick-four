@@ -1,7 +1,7 @@
 /** HTTP 클라이언트 — 게스트 세션 발급 · 헬스 체크 · 리더보드 (fetch 주입 가능) */
 
 import { toHttpUrl } from './config';
-import type { HealthResponse, LeaderboardRow, PublicUser } from './protocol';
+import type { AccountDeletionResponse, HealthResponse, LeaderboardRow, PublicUser } from './protocol';
 
 export type FetchLike = (input: string, init?: {
   method?: string;
@@ -131,8 +131,10 @@ export async function fetchLeaderboard(
     if (!item || typeof item !== 'object') continue;
     const row = item as Record<string, unknown>;
     if (typeof row.profileId !== 'string') continue;
+    const nickname = typeof row.nickname === 'string' && row.nickname.trim().length > 0 ? row.nickname.trim() : null;
     rows.push({
       profileId: row.profileId,
+      ...(nickname ? { nickname } : {}),
       mmr: typeof row.mmr === 'number' ? row.mmr : 0,
       gamesPlayed: typeof row.gamesPlayed === 'number' ? row.gamesPlayed : 0,
       wins: typeof row.wins === 'number' ? row.wins : 0,
@@ -140,4 +142,63 @@ export async function fetchLeaderboard(
     });
   }
   return rows;
+}
+
+/** DELETE /account 오류 — HTTP 상태를 보존해 호출자가 구버전 서버(404/405)·인증 만료(401)를 구분할 수 있다 */
+export class AccountDeleteError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'AccountDeleteError';
+    this.status = status;
+  }
+
+  /** 서버가 아직 DELETE /account를 지원하지 않는 경우 */
+  get unsupported(): boolean {
+    return this.status === 404 || this.status === 405 || this.status === 501;
+  }
+
+  /** 네트워크 오류로 서버에 닿지 못한 경우 */
+  get offline(): boolean {
+    return this.status === 0;
+  }
+}
+
+/**
+ * DELETE /account — 로그인 세션(로컬 tf1 토큰 또는 Supabase JWT)으로 본인 계정 삭제를 요청한다.
+ * 서버는 레이팅·이력을 파기하고 매치 참가 기록을 익명화한다.
+ */
+export async function requestAccountDeletion(
+  serverUrl: string,
+  token: string,
+  fetchImpl: FetchLike = fetch as unknown as FetchLike,
+): Promise<AccountDeletionResponse> {
+  const url = toHttpUrl(serverUrl, '/account');
+  let response: { ok: boolean; status: number; json(): Promise<unknown> };
+  try {
+    response = await fetchImpl(url, {
+      method: 'DELETE',
+      headers: { authorization: `Bearer ${token}` },
+    });
+  } catch {
+    throw new AccountDeleteError('서버에 연결할 수 없습니다. 네트워크와 서버 주소를 확인하세요.', 0);
+  }
+  let body: unknown = null;
+  try {
+    body = await response.json();
+  } catch {
+    body = null;
+  }
+  if (!response.ok) throw new AccountDeleteError(errorMessageFrom(body, response.status), response.status);
+  const data = body as Partial<AccountDeletionResponse> | null;
+  if (!data || data.deleted !== true || typeof data.profileId !== 'string') {
+    throw new AccountDeleteError('계정 삭제 응답 형식이 올바르지 않습니다.', response.status);
+  }
+  return {
+    deleted: true,
+    profileId: data.profileId,
+    deletedAt: typeof data.deletedAt === 'string' ? data.deletedAt : new Date().toISOString(),
+    ...(typeof data.anonymizedMatches === 'number' ? { anonymizedMatches: data.anonymizedMatches } : {}),
+  };
 }

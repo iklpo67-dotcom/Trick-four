@@ -1,8 +1,9 @@
-# `apps/server` — 트릭포(TrickFour) 실시간 게임 서버 (2단계 구현 완료)
+# `apps/server` — 트릭포(TrickFour) 실시간 게임 서버 (2단계 구현 + 4단계 실 DB·배포 구성 완료)
 
-> 상태: **2단계 구현 완료** — `@trickfour/server` (TypeScript + Node.js + `ws`)
-> 실시간 방(초대 코드)·랜덤 매칭(일반전/랭크전)·랭크/전적 정산·AI 봇 대리·재접속·헬스 체크·Supabase PostgreSQL 스키마를 포함합니다.
-> 외부 클라우드 배포(Render/Supabase 계정/Redis)와 결제는 하지 않았으며, 환경변수 없이 **로컬 인메모리 저장소로 바로 기동**됩니다.
+> 상태: **2단계 구현 완료 + 4단계(Supabase 실연동·계정 삭제 API·배포 구성) 완료** — `@trickfour/server` (TypeScript + Node.js + `ws`)
+> 실시간 방(초대 코드)·랜덤 매칭(일반전/랭크전)·랭크/전적 정산·AI 봇 대리·재접속·헬스 체크·Supabase PostgreSQL 스키마에 더해,
+> 4단계에서 **`SupabaseMatchStore`**(Node `fetch` 기반 REST/RPC 어댑터, `@supabase/supabase-js` 불필요), **`DELETE /account`**, 리더보드 **닉네임**, **Dockerfile·render.yaml·fly.toml·docs/DEPLOY.md** 를 추가했습니다.
+> 외부 클라우드 배포(Supabase 프로젝트 생성·Fly.io/Render 적용)와 결제는 사용자 몫으로 남겨 두었으며, 환경변수 없이 **로컬 인메모리 저장소로 바로 기동**됩니다.
 
 ---
 
@@ -12,7 +13,7 @@
 # 저장소 루트에서 (Node.js >= 20, 개발 환경은 v26.15.1)
 npm install
 npm run build              # game-engine 빌드 → server 빌드
-npm test                   # 엔진 117 + 서버 50 = 167 테스트
+npm test                   # 엔진 117 + 서버 72 = 189 테스트
 npm run typecheck          # 두 워크스페이스 모두 strict TypeScript 검사
 npm run dev:server         # 빌드 후 서버 기동 (기본 http://0.0.0.0:2567)
 ```
@@ -21,17 +22,23 @@ npm run dev:server         # 빌드 후 서버 기동 (기본 http://0.0.0.0:256
 
 ```bash
 curl http://localhost:2567/health
-# {"status":"ok","service":"@trickfour/server","protocolVersion":"1.0.0","rulesetVersion":"trickfour-classic-v1", ...}
+# {"status":"ok","service":"@trickfour/server","protocolVersion":"1.0.0","rulesetVersion":"trickfour-classic-v1","store":{"kind":"memory","matches":0}, ...}
 
 # 게스트 세션 발급 (개발/로컬 모드)
 curl -X POST http://localhost:2567/auth/guest \
   -H 'content-type: application/json' -d '{"nickname":"길현"}'
 # → {"token":"tf1....","user":{"userId":"guest_...","nickname":"길현","isGuest":true}}
+
+# 리더보드 (4단계: nickname 포함) · 계정 삭제 (4단계: Bearer 토큰 필수)
+curl http://localhost:2567/leaderboard?limit=20
+curl -X DELETE http://localhost:2567/account -H "authorization: Bearer <세션 토큰>"
 ```
 
 - 환경변수: [`apps/server/.env.example`](./.env.example) 참고 (`.env`는 `.gitignore`로 제외)
 - WebSocket: `ws://<host>:2567/ws?token=<세션 토큰>` (개발 모드에서 토큰을 생략하면 게스트 자동 발급, `?nickname=` 지원)
-- HTTP: `GET /health`, `POST /auth/guest`, `GET /leaderboard?limit=20`, `GET /`
+- HTTP: `GET /health`, `POST /auth/guest`, `GET /leaderboard?limit=20`, `DELETE /account`, `GET /`
+- 저장소 자동 선택: `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` → `SupabaseMatchStore`, 없으면 `MATCH_STORE_PATH` → `JsonFileMatchStore`, 없으면 `InMemoryMatchStore`
+- 실 DB·배포 가이드: [`docs/DEPLOY.md`](../../docs/DEPLOY.md) · 컨테이너: [`Dockerfile`](./Dockerfile) · Fly.io: [`fly.toml`](./fly.toml) · Render: [`/render.yaml`](../../render.yaml)
 
 ---
 
@@ -42,7 +49,7 @@ curl -X POST http://localhost:2567/auth/guest \
 | 실시간 전송 | **`ws` (WebSocket) + Node `http`** | `docs/ARCHITECTURE.md`는 Colyseus를 권장하지만, 트릭포는 **좌석마다 서로 다른 `PlayerView`를 보내야** 하므로(치트 방지) Colyseus의 상태 동기화 스키마 대신 **커스텀 JSON 메시지 + 좌석별 뷰**가 더 단순·안전합니다. `ws`는 의존성이 1개뿐이고, Node 내장 `http`와 함께 `/health`·인증·업그레이드 인증을 한 프로세스에서 제어하며, 실제 소켓을 띄우는 통합 테스트가 가볍고 빠릅니다. 룸/전송 경계(`TableRoom` ↔ `send` 콜백)를 분리해 두어 이후 Colyseus 어댑터나 Redis presence로 교체 가능합니다. |
 | 룸 모델 | **1매치 = 1 `TableRoom`** | 서버 메모리에 `GameState` 권위 상태를 보관하고, 클라이언트에는 `getPlayerView(state, seat)` 결과만 전송. 액션은 전부 엔진 순수 함수(`decideGrandCall`/`submitExchange`/`playCards`/`pass`/`chooseDragonGift`/`beginNextRound`)로 재검증합니다. |
 | 인증 | **로컬 HMAC 세션 토큰(`tf1.*`) + Supabase JWT(HS256) 어댑터** | 환경변수 없이 바로 기동하도록 `LocalSessionProvider`(게스트/개발 사용자)를 기본 제공하고, `SUPABASE_JWT_SECRET`이 있으면 3단 JWT 형식을 `SupabaseJwtVerifier`가 검증(`sub`→userId, `user_metadata.nickname`→닉네임, `is_anonymous`→게스트)합니다. |
-| 저장소 | **`MatchStore` 인터페이스 + 인메모리/JSON 파일 구현 + Supabase PostgreSQL SQL** | 로컬에서는 `InMemoryMatchStore`(기본) 또는 `MATCH_STORE_PATH` 지정 시 `JsonFileMatchStore`(원자적 임시파일→rename)로 즉시 동작하고, 운영용 스키마·RLS·멱등 정산 함수는 [`sql/001_init.sql`](./sql/001_init.sql)에 준비했습니다. |
+| 저장소 | **`MatchStore` 인터페이스 + 인메모리/JSON/`SupabaseMatchStore`** | 로컬에서는 `InMemoryMatchStore`(기본) 또는 `MATCH_STORE_PATH` 지정 시 `JsonFileMatchStore`(원자적 임시파일→rename)로 즉시 동작합니다. 4단계: `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` 설정 시 **`SupabaseMatchStore`**가 자동 선택되어 Node 표준 `fetch`로 PostgREST/RPC(`finalize_match`, `get_leaderboard`, `delete_account`, `ratings`/`matches`/`match_players`/`profiles`)를 호출합니다 — 읽기는 프로세스 캐시에서 즉시 → 쓰기는 직렬 비동기 큐 → `flush()`/종료 시 완료 대기. 운영 스키마·RLS·멱등 정산·리더보드 RPC는 [`sql/001_init.sql`](./sql/001_init.sql) · [`sql/002_leaderboard_and_account.sql`](./sql/002_leaderboard_and_account.sql). |
 | 매칭 큐 | **프로세스 내 `MatchmakingQueue` 워커 (틱 주기 `MATCH_TICK_MS`)** | Redis 없이도 동일한 알고리즘(허용 폭 점진 확대 → 4인 그룹핑 → 3가지 2:2 분할 중 팀 평균 MMR 차 최소)을 실행합니다. 구조는 나중에 Redis Sorted Set 워커로 옮기기 쉽게 순수 함수형으로 작성했습니다. |
 | 봇 | **엔진 `chooseBotAction` 휴리스틱** | 빈 자리 충원·매칭 봇·연결 끊김/타임아웃 대리 플레이 모두 같은 합법 수 열거(`getLegalPlays`) 위에서 동작하며, 최종 판정은 항상 서버가 엔진으로 다시 합니다. |
 
@@ -56,11 +63,14 @@ curl -X POST http://localhost:2567/auth/guest \
 apps/server/
 ├── package.json / tsconfig.json / tsconfig.build.json / vitest.config.ts
 ├── .env.example
+├── Dockerfile                  # 4단계: 멀티스테이지 프로덕션 이미지 (non-root, HEALTHCHECK /health)
+├── fly.toml                    # 4단계: Fly.io 배포 예시
 ├── sql/001_init.sql            # profiles·matches·match_players·ratings·rating_events, RLS, finalize_match, delete_account
+├── sql/002_leaderboard_and_account.sql  # 4단계: get_leaderboard RPC(닉네임), 인덱스, RLS 검증 주석
 ├── src/
-│   ├── index.ts                # 공개 API + CLI 진입점 (node dist/index.js)
-│   ├── server.ts               # HTTP(/health, /auth/guest, /leaderboard) + WebSocket 게이트웨이 + 하트비트
-│   ├── config.ts               # 환경변수 로딩·검증 (기본값)
+│   ├── index.ts                # 공개 API + CLI 진입점 (node dist/index.js, 기동 시 ready())
+│   ├── server.ts               # HTTP(/health, /auth/guest, /leaderboard, DELETE /account) + WebSocket 게이트웨이 + 하트비트
+│   ├── config.ts               # 환경변수 로딩·검증 (기본값, SUPABASE_URL·SUPABASE_SERVICE_ROLE_KEY)
 │   ├── protocol.ts             # 클라이언트↔서버 메시지 타입 (PROTOCOL_VERSION = 1.0.0)
 │   ├── auth/
 │   │   ├── types.ts            # SessionUser, SessionProvider, 닉네임 정규화
@@ -74,9 +84,10 @@ apps/server/
 │   │   ├── types.ts            # MatchmadeGroup, QueueEntry
 │   │   └── MatchmakingQueue.ts # 일반전/랭크전 큐, 허용 폭 확대, 팀 밸런싱, 봇 충원
 │   ├── persistence/
-│   │   ├── types.ts            # MatchStore 등 인터페이스
-│   │   ├── inMemoryStore.ts    # 인메모리 + 멱등 finalize
+│   │   ├── types.ts            # MatchStore 등 인터페이스 (deleteAccount, fetchLeaderboard, initialize, flush)
+│   │   ├── inMemoryStore.ts    # 인메모리 + 멱등 finalize + 계정 삭제(익명화) 스냅샷 정리
 │   │   ├── jsonFileStore.ts    # JSON 파일 영속 구현
+│   │   ├── supabaseStore.ts    # 4단계: Supabase REST/RPC MatchStore (fetch 주입 · mock 테스트)
 │   │   └── finalize.ts         # computeSettlement / finalizeMatchRecord (Elo·탈주·봇 계수·멱등)
 │   └── ...
 └── test/
@@ -85,7 +96,9 @@ apps/server/
     ├── persistence.test.ts     # 인메모리/JSON 저장소, Elo 정산·탈주·멱등성
     ├── matchmaking.test.ts     # 큐 알고리즘·허용 폭·팀 밸런싱·봇 충원·연결 유예
     ├── room.test.ts            # 로비·권위 판정·비공개 패 필터링·퍼징·재접속·타임아웃·탈주·정산
-    └── integration.test.ts     # 실서버(fetch + 실제 WebSocket) 4인 방/랭크 매칭 풀매치·재접속·Elo
+    ├── integration.test.ts     # 실서버(fetch + 실제 WebSocket) 4인 방/랭크 매칭 풀매치·재접속·Elo
+    ├── supabaseStore.test.ts   # 4단계: SupabaseMatchStore mock fetch (finalize_match·get_leaderboard·delete_account·오류)
+    └── leaderboardAccount.test.ts  # 4단계: GET /leaderboard nickname·fallback, DELETE /account(게스트/JWT/401/연결 종료)
 ```
 
 엔진 쪽 2단계 보강(워크스페이스 `@trickfour/game-engine`):
@@ -196,7 +209,7 @@ apps/server/
 
 ## 8. 테스트 (자동 검증)
 
-루트에서 `npm test` → **엔진 117개 + 서버 50개 = 167개 전체 통과** (`npm run typecheck`, `npm run build` 포함).
+루트에서 `npm test` → **엔진 117개 + 서버 72개 = 189개** (4단계 신규 22개 포함) 전체 통과 (`npm run typecheck`, `npm run build` 포함).
 
 | 파일 | 개수 | 검증 내용 |
 |---|---|---|
@@ -207,6 +220,22 @@ apps/server/
 | `apps/server/test/matchmaking.test.ts` | 14 | 일반전 4인·8인 중복 없음·취소, 랭크 허용 폭 확대·팀 밸런싱, 봇 충원(일반 기본 ON/랭크 옵트인/팀당 봇 1/1명은 대기), 연결 끊김 유예·재접속 |
 | `apps/server/test/room.test.ts` | 11 | 로비(생성/참가/봇/준비/방장 이양), 비공개 패·덱·교환 선택 비노출, 상태 버전·중복 actionId·단계/형식 오류 거부(상태 불변), 무작위 액션 퍼징 120회, 1사람+3봇 완주·커스텀 정산, ROUND_END 자동 다음 라운드, 랭크 Elo·멱등, 탈주 완주·페널티, 끊김→유예→봇 대리→재접속 제어권 반환, 타임아웃 누적 봇 전환 |
 | `apps/server/test/integration.test.ts` | 4 | **실제 서버 기동 + fetch/WebSocket**: `/health`, 잘못된 토큰 업그레이드 거부, 친선 방 생성→초대 코드 참가→봇 2 충원→준비/시작→비공개 패 필터링→2사람+2봇 **PlayerView만 보고 매치 완주**→정산·멱등, 랭크 큐→봇 충원 매칭→중간 연결 끊김/자동 재접속→매치 완주→Elo 반영·멱등 |
+| `apps/server/test/supabaseStore.test.ts` | 15 | 4단계: PostgREST 클라이언트 헤더·오류, `saveRating`/`saveMatch` upsert(비UUID 게스트는 DB에 쓰지 않음), `finalize_match` RPC 인자 매핑·멱등, `get_leaderboard` RPC·캐시 닉네임, `initialize`, `delete_account` RPC·캐시 익명화, 쓰기 실패 `flush()`, 설정·저장소 자동 선택 |
+| `apps/server/test/leaderboardAccount.test.ts` | 7 | 4단계: `GET /leaderboard` nickname/null·원격 우선·실패 시 캐시 fallback, `DELETE /account` 401·게스트 토큰 삭제(레이팅·이력 파기·매치 익명화·WS 연결 종료)·Supabase JWT(sub) 삭제·`/health` store.kind |
+
+---
+
+## 7.1 4단계 — Supabase 실연동 (`SupabaseMatchStore`)
+
+| 항목 | 내용 |
+|---|---|
+| 선택 | `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY`가 **둘 다** 있으면 자동 선택 (`createTrickFourServer`), 없으면 `MATCH_STORE_PATH`(JSON) → 인메모리. `GET /health`의 `store.kind`로 확인 (`supabase`/`json`/`memory`) |
+| 읽기 | `getRating`, `getLeaderboard`, `getMatch`, `listMatches`, `getFinalizeOutcome`, `getRatingEvents` — 프로세스 캐시에서 즉시 응답 (기동 시 `server.ready()` → `initialize()`가 `ratings`·`profiles`를 REST로 적재) |
+| 쓰기 | `saveRating` → `ratings` upsert, `saveMatch` → `matches` + `match_players` upsert, `finalizeMatch` → `finalize_match` RPC (직렬 비동기 큐, 오류는 로그 + `flush()`에서 1회 보고) |
+| 리더보드 | `GET /leaderboard` → `get_leaderboard` RPC(닉네임 포함). 실패 시 캐시(닉네임 포함)로 대체 |
+| 계정 삭제 | `DELETE /account` (Bearer 토큰 필수) → 진행 중 방/큐/WS 정리 → `store.deleteAccount(userId)` → Supabase는 `delete_account` RPC, 로컬은 스냅샷 익명화 → `{deleted, profileId, deletedAt, anonymizedMatches}` |
+| 게스트 주의 | 로컬 게스트 토큰의 `userId`(`guest_...`)는 UUID가 아니므로 DB(uuid 컬럼)에 쓰지 않고 메모리에만 유지합니다. 운영 전적 저장은 Supabase Auth(JWT `sub`=UUID) 사용자 또는 `ALLOW_GUESTS=false` 정책이 필요합니다 (docs/DEPLOY.md 3장) |
+| 배포 | `Dockerfile`(멀티스테이지, `node` 사용자, `HEALTHCHECK /health`), 루트 `.dockerignore`, `render.yaml`, `fly.toml` — 시크릿은 환경변수로만 |
 
 ---
 
@@ -217,7 +246,8 @@ apps/server/
 3. **상태 렌더링**: 클라이언트는 `GameState`를 직접 갖지 말고 `state.view`(`PlayerView`)만 렌더링. 합법 수 하이라이트는 뷰의 `hand`/`currentPlay`/`wish`로 로컬 엔진(`getLegalPlays`)을 부분 상태에 적용해 계산 가능(테스트의 자동 응답기가 실제 예시 — `test/helpers.ts` `decideFromView`).
 4. **액션 전송**: `expectedStateVersion = state.stateVersion`, `actionId = UUID`. 거부 시 `actionRejected.code` 처리(특히 `STALE_STATE`는 최신 state 재수신 후 재시도, `BOT_CONTROLLED`는 재접속 안내).
 5. **남은 UI 결정**: 봇 포함 매치 라벨/`BOT` 배지, 연결 끊김·봇 대리 중 표시(`connection`/`roomInfo.seats[].botControlled`), 매칭 대기 화면(`queued.position`), 초대 코드 공유 딥링크, `turnTimer.deadlineEpochMs` 기준 카운트다운(서버 시계 기준), 폭탄 윈도우 UI.
-6. **미구현(후속) 항목**: 항복 투표(`requestSurrender`), 관전/리플레이, 이모트, 채팅·닉네임 금칙어, Redis 매칭 워커, Supabase Postgres `MatchStore` 구현(인터페이스/SQL 준비됨), JWKS 비대칭 JWT 검증, 폭탄 윈도우 동안 다음 차례 진행을 실제로 지연하는 게이트.
+6. **미구현(후속) 항목**: 항복 투표(`requestSurrender`), 관전/리플레이, 이모트, 채팅·닉네임 금칙어, Redis 매칭 워커, JWKS 비대칭 JWT 검증, 폭탄 윈도우 동안 다음 차례 진행을 실제로 지연하는 게이트, 다중 인스턴스 간 레이팅 캐시 동기화(현재는 단일 인스턴스 기준 캐시 + DB 쓰기).
+   - 4단계에서 해소: Supabase Postgres `MatchStore` 구현(`supabaseStore.ts`), `GET /leaderboard` 닉네임(`get_leaderboard` RPC), `DELETE /account` 계정 삭제 API.
 7. **환경 변수**: 운영 배포 전 `SESSION_SECRET` 교체, `SUPABASE_JWT_SECRET` 설정, `MATCH_STORE_PATH` 또는 Postgres 저장소 사용, `ALLOW_GUESTS` 정책 결정.
 
 ---

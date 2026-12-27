@@ -1,0 +1,41 @@
+# =============================================================================
+# 트릭포(TrickFour) 게임 서버 — Render Blueprint 배포 설정 예시 (4단계)
+#
+# 사용법: Render Dashboard → New → Blueprint → 이 저장소(trick-four) 선택 →
+#         아래 정의로 서비스가 생성되면 SUPABASE_* / SESSION_SECRET 값을 입력한다.
+#   (또는 수동: New → Web Service → Runtime: Docker →
+#    Dockerfile Path: ./apps/server/Dockerfile, Docker Context: ., Health Check: /health)
+#
+# 주의: 무료 플랜(free)은 15분간 요청이 없으면 잠들고, 깨어나는 동안 WebSocket 연결이
+#       끊겼다가 앱의 자동 재접속(1s→2s→4s→8s→10s)으로 복구된다. 상시 운영은 starter 이상 권장.
+# =============================================================================
+services:
+  - type: web
+    name: trickfour-server
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: main
+    autoDeploy: true
+    dockerfilePath: ./apps/server/Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      # Render 가 PORT 를 자동 주입한다 (별도 설정 불필요)
+      - key: ALLOW_GUESTS
+        value: "true"
+      - key: SUPABASE_JWT_AUDIENCE
+        value: authenticated
+      # --- 시크릿: Render 대시보드에서 직접 입력 (sync: false = 저장소에 값 없음) ---
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_JWT_SECRET
+        sync: false

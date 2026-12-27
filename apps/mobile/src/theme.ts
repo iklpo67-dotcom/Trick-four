@@ -14,7 +14,7 @@ export const BRAND = {
   ko: '트릭포',
   en: 'TrickFour',
   tagline: '4인 2:2 팀 카드게임',
-  version: '0.1.0',
+  version: '1.0.0',
   ruleset: 'trickfour-classic-v1',
 } as const;
 

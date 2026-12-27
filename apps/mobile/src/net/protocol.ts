@@ -121,13 +121,22 @@ export type ServerMessage =
   | { type: 'pong'; now: number }
   | { type: 'error'; requestId?: string; code: string; message: string };
 
-/** HTTP GET /leaderboard 응답의 한 행 */
+/** HTTP GET /leaderboard 응답의 한 행 (nickname 은 서버가 닉네임을 알면 채운다) */
 export interface LeaderboardRow {
   profileId: string;
+  nickname?: string | null;
   mmr: number;
   gamesPlayed: number;
   wins: number;
   peakMmr: number;
+}
+
+/** HTTP DELETE /account 성공 응답 */
+export interface AccountDeletionResponse {
+  deleted: boolean;
+  profileId: string;
+  deletedAt: string;
+  anonymizedMatches?: number;
 }
 
 /** HTTP GET /health 응답 (필요한 필드만) */

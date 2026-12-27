@@ -17,6 +17,10 @@ export interface ServerConfig {
 
   /** 로컬/개발 세션 토큰 서명 비밀값 */
   sessionSecret: string;
+  /** Supabase 프로젝트 URL (예: https://xxxx.supabase.co). SERVICE_ROLE_KEY와 함께 있으면 실 DB 저장소 사용 */
+  supabaseUrl: string | null;
+  /** Supabase service role key — 서버에서만 사용 (REST/RPC 쓰기·계정 삭제). 절대 클라이언트 노출 금지 */
+  supabaseServiceRoleKey: string | null;
   /** Supabase 레거시 JWT 시크릿 (HS256 검증). 없으면 Supabase JWT 검증 비활성 */
   supabaseJwtSecret: string | null;
   /** Supabase JWT aud 클레임 기대값 (기본 'authenticated') */
@@ -24,7 +28,7 @@ export interface ServerConfig {
   /** 게스트(익명) 로그인 허용 (기본 true) */
   allowGuests: boolean;
 
-  /** JSON 파일 저장소 경로. null이면 인메모리 저장소 사용 */
+  /** JSON 파일 저장소 경로. null이면 인메모리 저장소 사용 (Supabase 설정이 있으면 Supabase 저장소 우선) */
   matchStorePath: string | null;
 
   /** 매칭 워커 틱 주기 */
@@ -75,6 +79,8 @@ export const DEFAULT_CONFIG: ServerConfig = {
   port: 2567,
   publicUrl: null,
   sessionSecret: 'trickfour-dev-session-secret-change-me',
+  supabaseUrl: null,
+  supabaseServiceRoleKey: null,
   supabaseJwtSecret: null,
   supabaseJwtAudience: 'authenticated',
   allowGuests: true,
@@ -130,12 +136,17 @@ function readOptional(env: NodeJS.ProcessEnv, key: string): string | null {
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   const port = readInt(env, 'PORT', DEFAULT_CONFIG.port);
   if (port > 65535) throw new Error(`PORT는 65535 이하여야 합니다 (현재: ${port})`);
-  void readOptional(env, 'SUPABASE_URL'); // Supabase 프로젝트 URL (참고용; JWT는 시크릿으로 검증)
+  const supabaseUrl = readOptional(env, 'SUPABASE_URL');
+  if (supabaseUrl !== null && !/^https?:\/\/[^\s/]+/i.test(supabaseUrl)) {
+    throw new Error(`환경변수 SUPABASE_URL은 http(s)://로 시작하는 주소여야 합니다 (현재: ${supabaseUrl})`);
+  }
   return {
     host: env.HOST?.trim() || DEFAULT_CONFIG.host,
     port,
     publicUrl: readOptional(env, 'PUBLIC_URL'),
     sessionSecret: readOptional(env, 'SESSION_SECRET') ?? DEFAULT_CONFIG.sessionSecret,
+    supabaseUrl,
+    supabaseServiceRoleKey: readOptional(env, 'SUPABASE_SERVICE_ROLE_KEY'),
     supabaseJwtSecret: readOptional(env, 'SUPABASE_JWT_SECRET'),
     supabaseJwtAudience: readOptional(env, 'SUPABASE_JWT_AUDIENCE') ?? DEFAULT_CONFIG.supabaseJwtAudience,
     allowGuests: readBool(env, 'ALLOW_GUESTS', DEFAULT_CONFIG.allowGuests),

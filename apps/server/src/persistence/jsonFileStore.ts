@@ -9,6 +9,8 @@ import { dirname } from 'node:path';
 import { InMemoryMatchStore, emptySnapshot, type StoreSnapshot } from './inMemoryStore.js';
 
 export class JsonFileMatchStore extends InMemoryMatchStore {
+  override readonly kind = 'json' as const;
+
   constructor(private readonly filePath: string) {
     super(loadSnapshot(filePath));
   }

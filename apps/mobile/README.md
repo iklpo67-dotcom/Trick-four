@@ -1,8 +1,9 @@
-# `apps/mobile` — 트릭포(TrickFour) Expo 모바일 앱 UI 프로토타입 (3단계 구현 완료)
+# `apps/mobile` — 트릭포(TrickFour) Expo 모바일 앱 (3단계 UI + 4단계 배포·출시 준비 완료)
 
-> 상태: **3단계 모바일 UI 프로토타입 구현 완료** — `@trickfour/mobile` (Expo SDK 58 · React Native 0.88 · TypeScript)
+> 상태: **3단계 모바일 UI 구현 + 4단계(브랜딩 에셋·EAS 빌드 설정·약관/정책 시트·계정 삭제 서버 연동) 완료** — `@trickfour/mobile` (Expo SDK 58 · React Native 0.88 · TypeScript · 버전 1.0.0)
 > 1사람 + AI 봇 3명 **오프라인 연습 모드**로 서버 없이 바로 한 판을 플레이할 수 있고, `@trickfour/server`의 HTTP·WebSocket 프로토콜에 연결해 **친선 방(초대 코드) · 랜덤 매칭(일반/랭크) · 게임 테이블 · 랭킹**을 사용할 수 있습니다.
-> 외부 클라우드 배포·앱스토어 제출·유료 계정 생성은 하지 않았으며(4단계), 상표/저작권 안전을 위해 **자체 문양(해·달·별·구름)** 과 **자체 특수패 표기(참새·개·봉황·용)** 만 사용합니다.
+> 4단계에서 자체 제작 **앱 아이콘·적응형 아이콘·스플래시·파비콘**(해·달·별·구름 모티프), `eas.json`(development/preview/production), `app.json` 아이콘 연결·버전 1.0.0·권한 최소화, 앱 내 **이용약관·개인정보처리방침·오픈소스 라이선스 시트**, **계정 삭제(`DELETE /account`) 연동**, 리더보드 **닉네임 표시**, `EXPO_PUBLIC_SERVER_URL` 운영 주소 전환을 추가했습니다.
+> 외부 클라우드 배포·앱스토어 제출·유료 계정 생성은 하지 않았으며(사용자 작업 — `docs/DEPLOY.md`, `docs/STORE_LISTING.md`), 상표/저작권 안전을 위해 **자체 문양(해·달·별·구름)** 과 **자체 특수패 표기(참새·개·봉황·용)** 만 사용합니다.
 
 ---
 
@@ -43,8 +44,9 @@ Expo 개발 서버가 열리면 QR 코드를 Expo Go로 찍거나, 터미널에�
 ```bash
 npm run dev:mobile                       # Expo 개발 서버 (workspace @trickfour/mobile)
 npm run typecheck --workspace @trickfour/mobile
-npm run test --workspace @trickfour/mobile    # Vitest 74개 (아래 6장)
+npm run test --workspace @trickfour/mobile    # Vitest 84개 (아래 7장)
 npm run export:mobile:web                # expo export --platform web → apps/mobile/dist-web (정적 웹 빌드 스모크)
+python3 apps/mobile/scripts/generate_brand_assets.py   # 4단계: 아이콘/적응형/스플래시/파비콘 재생성 (Pillow)
 ```
 
 > 참고: 이 개발 컨테이너(메모리 4GB·다중 워커 제약)에서는 `expo export --platform web`을 기본 워커 수로 실행하면 Metro 워커 스레드가 `Fatal process out of memory (CodeRange)`로 종료되는 현상이 있었습니다.
@@ -61,8 +63,8 @@ npm run export:mobile:web                # expo export --platform web → apps/m
 | **매칭 대기** | `src/screens/MatchmakingScreen.tsx` | `queued.position`(대기 순서), 경과 시간(로컬 ticker), **AI 봇 충원 허용** 토글(일반 기본 ON / 랭크 옵트인), 옵션 변경 시 취소→재등록, 대기 취소, 재접속 유예 안내 |
 | **친선 방 대기실** | `src/screens/RoomLobbyScreen.tsx` | 6자리 **초대 코드 크게 표시 + 복사(expo-clipboard) + 공유(Share)**, 4좌석 그리드(방장 👑/나/BOT/준비 완료/연결 끊김/봇 대리/탈주), 방장의 **빈 자리 AI 봇 추가·봇 제거·전체 채우기·게임 시작**, 참가자의 **준비 토글**, 나가기 |
 | **게임 테이블 (핵심)** | `src/screens/TableScreen.tsx` | 상·좌·우 상대(팀원/적) 좌석 배지 · 내 좌석, **점수 헤더**(우리/상대 팀 점수·라운드·트릭·목표 점수), **중앙 트릭 영역**(제출된 카드·현재 족보/마지막 제출자·소원 배지·연속 패스·폭탄 윈도우 배지), **하단 손패**(선택 토글·합법 수 하이라이트 `getLegalPlays`·좌/팀원/우 교환 슬롯), **턴 타이머 카운트다운**(`deadlineEpochMs`), 페이즈별 컨트롤, 라운드 종료 요약, 매치 종료 결과 오버레이(승패·최종 점수·`mmr` 변동·로비 복귀) |
-| **랭킹 / 전적** | `src/screens/RankingScreen.tsx` | 내 로컬 랭크 전적 카드(MMR·티어·판수·승률·최고 MMR), 서버 `GET /leaderboard?limit=20` 리더보드(순위·MMR·전적·승률), 로딩/빈 상태/오프라인 오류 안내 + 새로고침 |
-| **설정** | `src/screens/SettingsScreen.tsx` | 서버 주소 입력 + 프리셋 + WS URL 표시 + **연결 테스트** + 저장, 닉네임 저장·**게스트 세션 재발급**, **진동/효과 옵션**, **룰 요약 카드**(펼치기), **계정 삭제 안내 + 이 기기의 게스트 데이터 삭제**(확인 모달), 버전/저장소 정보 |
+| **랭킹 / 전적** | `src/screens/RankingScreen.tsx` | 내 로컬 랭크 전적 카드(MMR·티어·판수·승률·최고 MMR), 서버 `GET /leaderboard?limit=20` 리더보드(순위·**닉네임(없으면 ID 축약)**·MMR·전적·승률), 로딩/빈 상태/오프라인 오류 안내 + 새로고침 |
+| **설정** | `src/screens/SettingsScreen.tsx` | 서버 주소 입력 + 프리셋 + WS URL 표시 + **연결 테스트** + 저장, 닉네임 저장·**게스트 세션 재발급**, **진동/효과 옵션**, **룰 요약 카드**(펼치기), **약관·정책 시트**(이용약관 / 개인정보처리방침 / 오픈소스 라이선스 — `src/components/LegalSheet.tsx`), **계정 삭제**(서버 세션이 있으면 `DELETE /account` 후 로컬 삭제, 오프라인/게스트 모드 안내 유지), 버전/저장소 정보 |
 
 ### 2.1 게임 테이블 페이즈별 컨트롤
 
@@ -98,29 +100,34 @@ npm run export:mobile:web                # expo export --platform web → apps/m
 
 ```
 apps/mobile/
-├── package.json              # @trickfour/mobile (Expo SDK 58, RN 0.88, React 19.3)
-├── app.json                  # Expo 설정 (name: 트릭포, slug: trickfour, scheme: trickfour, app.trickfour)
+├── package.json              # @trickfour/mobile (Expo SDK 58, RN 0.88, React 19.3, version 1.0.0)
+├── app.json                  # Expo 설정: 트릭포, slug trickfour, scheme trickfour, app.trickfour,
+│                             #   icon/splash/android.adaptiveIcon/web.favicon 연결, version 1.0.0, 권한 최소화(카메라·마이크·위치·연락처 차단)
+├── eas.json                  # 4단계: EAS Build/Submit 프로필 (development / preview / production)
+├── assets/                   # 4단계: icon.png(1024) · adaptive-icon.png · splash-icon.png · favicon.png(48)
+├── scripts/generate_brand_assets.py  # 4단계: Pillow로 브랜딩 에셋 생성 (재현 가능)
 ├── tsconfig.json             # expo/tsconfig.base + strict + noUnused* + verbatimModuleSyntax
 ├── babel.config.js           # babel-preset-expo
 ├── metro.config.js           # npm workspaces 모노레포 (watchFolders/nodeModulesPaths)
 ├── vitest.config.mts         # Vitest (엔진·서버 소스 alias, react-native → react-native-web)
 ├── index.ts / App.tsx        # registerRootComponent, SafeAreaProvider·StatusBar·AppNavigator
 ├── src/
-│   ├── theme.ts              # 디자인 토큰: 색·간격·타이포, 4문양·특수패 테마, 카드 표시 스타일, 족보 라벨
+│   ├── theme.ts              # 디자인 토큰: 색·간격·타이포, 4문양·특수패 테마, 카드 표시 스타일, 족보 라벨 (BRAND.version 1.0.0)
+│   ├── legal/documents.ts    # 4단계: 앱 내 이용약관·개인정보처리방침·오픈소스 라이선스 문서
 │   ├── utils/
-│   │   ├── format.ts         # 티어(MMR 구간)·진행도·시간·승률·좌석 관계 포맷
+│   │   ├── format.ts         # 티어(MMR 구간)·진행도·시간·승률·좌석 관계·리더보드 표시 이름(닉네임 fallback) 포맷
 │   │   └── codes.ts          # actionId(UUID v4 fallback)·requestId·초대 코드 정규화/검증
 │   ├── net/
-│   │   ├── protocol.ts       # 서버 프로토콜 타입 미러 (PROTOCOL_VERSION = 1.0.0)
-│   │   ├── config.ts         # 서버 주소 정규화(http/ws), HTTP·WS URL, 플랫폼별 기본 주소
-│   │   ├── session.ts        # POST /auth/guest, GET /health, GET /leaderboard
+│   │   ├── protocol.ts       # 서버 프로토콜 타입 미러 (PROTOCOL_VERSION = 1.0.0, LeaderboardRow.nickname)
+│   │   ├── config.ts         # 서버 주소 정규화(http/ws), HTTP·WS URL, 플랫폼별 기본 주소, EXPO_PUBLIC_SERVER_URL
+│   │   ├── session.ts        # POST /auth/guest, GET /health, GET /leaderboard(닉네임), DELETE /account
 │   │   ├── storageCore.ts    # 저장소 어댑터 코어(SecureStore/Web/메모리) + JSON 헬퍼
 │   │   ├── storage.ts        # expo-secure-store → 웹 localStorage → 메모리 fallback 팩토리
 │   │   └── socket.ts         # WebSocket 클라이언트(?token=, 자동 재접속, ping, actionId+expectedStateVersion)
 │   ├── state/
 │   │   ├── createStore.ts    # 의존성 없는 최소 외부 스토어 (useSyncExternalStore용)
 │   │   ├── appState.ts       # AppState 모델 + 서버 메시지 순수 리듀서 + MMR/전적 반영
-│   │   ├── appController.ts  # 스토어 ↔ HTTP/WS ↔ 오프라인 엔진 연결, 액션·로비 메서드, 저장소 영속화
+│   │   ├── appController.ts  # 스토어 ↔ HTTP/WS ↔ 오프라인 엔진 연결, 액션·로비 메서드, deleteAccount(), 저장소 영속화
 │   │   ├── offlineMatch.ts   # 오프라인 1인+AI 3명 컨트롤러 (봇 진행·타임아웃·다음 라운드)
 │   │   ├── legal.ts          # PlayerView → 합법 수(getLegalPlays), 카드 선택/교환 슬롯 헬퍼
 │   │   └── useAppStore.ts    # useAppState() 훅
@@ -134,12 +141,13 @@ apps/mobile/
 │   │   ├── WishModal.tsx     # 마작 소원 랭크(2~A / 소원 없음)
 │   │   ├── DragonGiftModal.tsx # 용 트릭 양도(상대 선택)
 │   │   ├── ModalSheet.tsx    # 공용 모달 시트(배경 닫기 옵션, 스크롤, 푸터)
+│   │   ├── LegalSheet.tsx    # 4단계: 약관·개인정보·오픈소스 라이선스 보기 시트(+ 본문 컴포넌트)
 │   │   ├── Button.tsx        # 변형(primary/secondary/ghost/gold/danger)·로딩·44pt 최소 높이
 │   │   ├── Toast.tsx         # 전역 공지(자동 4.2초 후 사라짐, 탭 닫기)
 │   │   └── BottomNav.tsx     # 홈/랭킹·전적/설정 하단 탭
 │   ├── navigation/AppNavigator.tsx  # 상태 기반 내비게이터 (React Navigation 미사용 — 의존성 최소화)
 │   └── screens/              # Home · Matchmaking · RoomLobby · Table · Ranking · Settings
-└── test/                     # Vitest 74개 (6장 아래 참고)
+└── test/                     # Vitest 84개 (7장 아래 참고)
 ```
 
 ### 4.1 기술 선택 요약
@@ -173,6 +181,7 @@ apps/mobile/
 ## 6. 디자인 · 상표 안전
 
 - **표시명**: 트릭포 / TrickFour (`src/theme.ts`의 `BRAND`), 저장소·패키지 식별자 `@trickfour/mobile`, `app.trickfour`.
+- **브랜딩 에셋(4단계, 자체 제작)**: 딥 네이비 `#12233D` + 골드/코랄/민트/스카이 포인트, **해·달·별·구름** 모티프의 카드 3장 팬(fan) 엠블럼. `assets/icon.png`(1024×1024, 불투명), `assets/adaptive-icon.png`(투명, 안전 영역 66% 안), `assets/splash-icon.png`(엠블럼 + “트릭포 / TRICKFOUR” 워드마크), `assets/favicon.png`(48×48 단순화). 생성 스크립트 `scripts/generate_brand_assets.py`(Pillow, 4× 슈퍼샘플링)로 재현 가능하며, 원작 요소를 사용하지 않습니다.
 - **문양 4종**: 해(☀ · 주황) · 달(☾ · 파랑) · 별(★ · 보라) · 구름(☁ · 청록) — 색·기호·한글 라벨을 함께 표시.
 - **특수패 4종**: 참새(마작 🐦) · 개(🐕) · 봉황(🕊) · 용(🐉) — 자체 아이콘/색/짧은 설명(예: “리드 전용 · 0점”).
 - 카드 점수 칩: 5 = +5, 10·K = +10, 용 = +25, 봉황 = −25.
@@ -182,18 +191,19 @@ apps/mobile/
 
 ---
 
-## 7. 자동 검증 결과 (3단계 완료 기준)
+## 7. 자동 검증 결과 (3~4단계 완료 기준)
 
 | 검증 | 명령 | 결과 |
 |---|---|---|
 | 전체 타입체크 | `npm run typecheck` (game-engine + server + mobile) | ✅ 오류 0 |
-| 전체 테스트 | `npm test` | ✅ **241개 통과** = 엔진 117 + 서버 50 + **모바일 74** |
+| 전체 테스트 | `npm test` | ✅ **273개 통과** = 엔진 117 + 서버 72 + **모바일 84** |
 | 엔진·서버 빌드 | `npm run build` | ✅ 통과 |
-| Expo 웹 번들 스모크 | `npm run export:mobile:web` (= `expo export --platform web --output-dir dist-web --max-workers 1`) | ✅ `Web Bundled … (261 modules)`, JS 627KB, `index.html` 생성 |
-| UI 렌더 스모크(SSR) | `test/ui.render.test.tsx` | ✅ 핵심 컴포넌트 9개 테스트 (`react-dom/server` + `react-native-web`) |
+| Expo 웹 번들 스모크 | `npm run export:mobile:web` (= `NODE_OPTIONS=--max-old-space-size=1024 expo export --platform web --output-dir dist-web --max-workers 1`) | ✅ `Web Bundled … (263 modules)`, JS 652KB, `index.html` + `favicon.ico`(icon.png 연결) 생성 |
+| UI 렌더 스모크(SSR) | `test/ui.render.test.tsx` · `test/account.test.tsx` | ✅ 핵심 컴포넌트 9개 + 약관 문서 본문(`LegalDocumentBody`) 렌더 |
 | 실제 서버 통합 | `test/server.integration.test.ts` | ✅ 임시 서버 기동 → 게스트 발급 → 방 생성 → 봇 3명 → 준비/시작 → **뷰만으로 매치 완주** → 정산 → 나가기 (STALE_STATE 거부 처리 포함) |
+| 브랜딩 에셋 확인 | `python3 apps/mobile/scripts/generate_brand_assets.py` + `read_file` 육안 확인 | ✅ 아이콘/적응형/스플래시/파비콘 — 48px·32px 축소에서도 식별 가능, 적응형 안전 영역 통과 |
 
-### 7.1 모바일 테스트 74개 구성 (`apps/mobile/test/`)
+### 7.1 모바일 테스트 84개 구성 (`apps/mobile/test/`)
 
 | 파일 | 개수 | 검증 내용 |
 |---|---|---|
@@ -205,24 +215,26 @@ apps/mobile/
 | `socket.test.ts` | 6 | 연결 상태 전이, `sendAction`(actionId·expectedStateVersion), 메시지 파싱(잘못된 프레임 무시), **최초 연결 실패 시 재시도 없음**, 연결 후 끊김 시 **1s→2s 지수 백오프 재접속**, close 후 재시도 중단 |
 | `server.integration.test.ts` | 1 | 실제 서버 + 모바일 HTTP/WS/리듀서/합법 수로 친선 방 풀매치 완주·정산 (위 표 참고) |
 | `ui.render.test.tsx` | 9 | PlayingCard(일반·특수 4종·뒷면·선택/합법 라벨), HandFan(손패 수·슬롯 라벨), SeatBadge(관계·콜·AI·봇 대리·연결 끊김·탈주·아웃), TurnTimerBar, ScoreHeader, TrickArea(빈 트릭 안내·실제 제출 카드·족보 라벨·폭탄 배지) |
+| `account.test.tsx` | 10 | **4단계**: 리더보드 nickname 파싱·표시 이름 fallback, `DELETE /account` 요청·401/404/405/네트워크 오류 구분, `EXPO_PUBLIC_SERVER_URL` 우선순위, 약관·개인정보·라이선스 3종 존재·내용·원작 상표 미포함·`LegalDocumentBody` 렌더 |
 
 > 환경 제약으로 **실기기/에뮬레이터 UI 직접 조작 테스트와 실제 기기 빌드(EAS)는 수행하지 않았습니다.** Expo 웹 번들 생성·SSR 렌더·실서버 통합까지는 자동 검증했습니다.
 
 ---
 
-## 8. 알려진 한계와 4단계(배포·실 DB·스토어 준비) 제안
+## 8. 알려진 한계와 4단계(배포·실 DB·스토어 준비) 반영 현황
 
-### 8.1 현재 프로토타입 한계
-- 인증은 로컬 게스트 세션(`POST /auth/guest`)만 지원합니다. Supabase Auth(Apple/Google/익명) 연동은 아직 없습니다.
-- **계정 삭제** 버튼은 현재 *이 기기의 로컬 데이터(토큰·전적·설정)* 만 삭제합니다. 서버 계정 삭제는 4단계에서 Supabase Auth + `delete_account` SQL/Edge Function 연결이 필요합니다(서버 SQL 준비됨 — `apps/server/sql/001_init.sql`).
-- 앱 아이콘·스플래시·카드 일러스트·사운드·애니메이션(Reanimated)은 미제작(코드 기반 카드/이모지 아이콘 사용). `app.json`에 icon/splash 미지정.
-- 항복 투표, 관전/리플레이, 이모트, 채팅, 딥링크 초대(`trickfour://room/CODE`), 오프라인 매치 이어하기(저장)는 미구현.
-- 설정의 서버 주소는 기본 `localhost`/`10.0.2.2` 개발용이며, 운영 URL·환경변수(`EXPO_PUBLIC_*`) 연동은 배포 단계에서 추가 예정.
-- 리더보드는 서버가 아는 `profileId`(게스트 ID) 기준이며, 표시 이름은 `profileId` 축약입니다(서버 응답에 닉네임이 포함되지 않음).
+### 8.1 현재 한계 (4단계 반영 후)
+- 인증은 로컬 게스트 세션(`POST /auth/guest`)만 지원합니다. Supabase Auth(Apple/Google/익명) 앱 로그인 연동은 아직 없습니다 — 서버는 Supabase JWT(HS256) 검증을 지원합니다.
+- **계정 삭제**는 4단계에서 서버 연동되었습니다: 서버 세션이 있으면 `DELETE /account`(Bearer 토큰) → 서버가 레이팅·이력 파기 + 매치 기록 익명화 → 앱이 로컬 데이터 삭제. 오프라인/미연결 상태에서는 이 기기의 게스트 데이터만 삭제합니다. 구버전 서버(404/405)·만료 토큰(401)은 로컬 정리로 이어집니다.
+- 아이콘·적응형·스플래시·파비콘은 4단계에서 제작·연결했습니다(`assets/`, `scripts/generate_brand_assets.py`). 카드 일러스트·사운드·애니메이션(Reanimated)은 여전히 코드 기반 카드(색+기호+라벨)와 기본 전환입니다.
+- 항복 투표, 관전/리플레이, 이모트, 채팅, 딥링크 초대(`trickfour://room/CODE`), 오프라인 매치 이어하기(저장)는 미구현입니다.
+- 기본 서버 주소는 개발용이며, 운영 URL은 `EXPO_PUBLIC_SERVER_URL`(빌드 환경변수) 또는 설정 화면에서 입력합니다. `eas.json` production 프로필의 `env`에 운영 URL을 넣어 빌드하세요.
+- 리더보드는 서버가 닉네임을 알면(`get_leaderboard` RPC / Supabase) 닉네임을, 모르면 `profileId` 축약을 표시합니다.
+- 로컬 게스트 토큰의 `userId`(`guest_...`)는 UUID가 아니므로 Supabase DB에는 영구 저장되지 않습니다(메모리 유지). 운영 전적 저장은 Supabase Auth(JWT) 사용자 또는 `ALLOW_GUESTS=false` 정책이 필요합니다(`docs/DEPLOY.md` 3장).
 
-### 8.2 4단계 제안 (배포·실 DB·스토어)
-1. **인증·DB 실연결**: Supabase 프로젝트 생성 → `sql/001_init.sql` 적용 → `@supabase/supabase-js` 로그인(게스트/Apple/Google) + JWT를 WS `?token=`으로 전달 → 설정의 계정 삭제 버튼을 `delete_account` RPC/Edge Function에 연결 → `GET /leaderboard`에 닉네임 포함.
-2. **서버 배포**: Fly.io/Render 등에 `wss://` 서버 배포, `SESSION_SECRET`·`SUPABASE_JWT_SECRET`·`MATCH_STORE_PATH`/Postgres 저장소 설정, 앱 기본 서버 주소를 운영 URL로.
-3. **브랜딩 에셋·스토어 준비**: 자체 제작 아이콘·스플래시·카드 아트·사운드, `app.json` 아이콘/스플래시/적응형 아이콘, 오픈소스 라이선스 화면, 개인정보처리방침·이용약관 URL(앱 내 링크), Data Safety/App Privacy 작성.
-4. **빌드·제출**: EAS Build/Submit 프로필(`eas.json`), Android 내부 테스트 → 비공개 테스트 → 프로덕션, iOS TestFlight → 심사(`docs/ARCHITECTURE.md` 9장 체크리스트).
-5. **품질 보강(선택)**: 실기기 테스트, Reanimated 카드 애니메이션, React Navigation 전환(화면 늘어나면), 오프라인 매치 저장, 다국어.
+### 8.2 4단계 반영 현황
+1. **인증·DB 실연결** — ✅ `SupabaseMatchStore`(REST/RPC `finalize_match`·`get_leaderboard`·`delete_account`), `DELETE /account`, `GET /leaderboard` 닉네임. ⏳ Supabase Auth 앱 로그인 연동은 후속.
+2. **서버 배포** — ✅ `Dockerfile`, `.dockerignore`, `render.yaml`, `apps/server/fly.toml`, `docs/DEPLOY.md`. ⏳ 실제 배포는 사용자 작업.
+3. **브랜딩 에셋·스토어 준비** — ✅ 아이콘/적응형/스플래시/파비콘, `app.json` 연결·버전 1.0.0, `eas.json`, 앱 내 약관·개인정보·오픈소스 라이선스 시트, `docs/PRIVACY_POLICY.md`·`docs/TERMS_OF_SERVICE.md`·`docs/STORE_LISTING.md`.
+4. **빌드·제출** — ⏳ `eas build`/`eas submit`(production 프로필), 스토어 개발자 계정 가입·심사는 사용자 작업 (`docs/STORE_LISTING.md` 7장).
+5. **품질 보강(선택)** — 실기기 테스트, Reanimated 카드 애니메이션, 오프라인 매치 저장, 다국어.

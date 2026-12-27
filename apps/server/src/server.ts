@@ -14,7 +14,8 @@ import { SessionService } from './auth/session.js';
 import type { SessionUser } from './auth/types.js';
 import { InMemoryMatchStore } from './persistence/inMemoryStore.js';
 import { JsonFileMatchStore } from './persistence/jsonFileStore.js';
-import type { MatchStore } from './persistence/types.js';
+import { SupabaseMatchStore } from './persistence/supabaseStore.js';
+import type { LeaderboardRow, MatchStore } from './persistence/types.js';
 import type { SettlementPolicy } from './persistence/finalize.js';
 import { RoomManager } from './rooms/RoomManager.js';
 import { TableRoom } from './rooms/TableRoom.js';
@@ -44,6 +45,8 @@ export interface TrickFourServer {
   readonly httpServer: ReturnType<typeof createServer>;
   readonly wss: WebSocketServer;
   listen(port?: number, host?: string): Promise<{ port: number; host: string }>;
+  /** 원격 저장소(Supabase) 초기 적재 완료 대기. 로컬 저장소면 즉시 완료 */
+  ready(): Promise<void>;
   close(): Promise<void>;
   address(): { port: number; host: string } | null;
   connectionCount(): number;
@@ -119,7 +122,16 @@ export function createTrickFourServer(options: TrickFourServerOptions = {}): Tri
   const log = options.logger ?? defaultLogger;
   const startedAt = clock();
   const store: MatchStore =
-    options.store ?? (config.matchStorePath ? new JsonFileMatchStore(config.matchStorePath) : new InMemoryMatchStore());
+    options.store ??
+    (config.supabaseUrl && config.supabaseServiceRoleKey
+      ? new SupabaseMatchStore({
+          url: config.supabaseUrl,
+          serviceRoleKey: config.supabaseServiceRoleKey,
+          logger: log,
+        })
+      : config.matchStorePath
+        ? new JsonFileMatchStore(config.matchStorePath)
+        : new InMemoryMatchStore());
   const sessions = new SessionService({
     sessionSecret: options.sessionSecret ?? config.sessionSecret,
     supabaseJwtSecret: config.supabaseJwtSecret,
@@ -182,8 +194,8 @@ export function createTrickFourServer(options: TrickFourServerOptions = {}): Tri
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
         'access-control-allow-origin': '*',
-        'access-control-allow-methods': 'GET,POST,OPTIONS',
-        'access-control-allow-headers': 'content-type',
+        'access-control-allow-methods': 'GET,POST,DELETE,OPTIONS',
+        'access-control-allow-headers': 'content-type,authorization',
       });
       res.end();
       return;
@@ -200,7 +212,7 @@ export function createTrickFourServer(options: TrickFourServerOptions = {}): Tri
         queue: { casual: queue.size('casual'), ranked: queue.size('ranked') },
         connections: connections.size,
         auth: { guests: config.allowGuests, supabaseJwt: config.supabaseJwtSecret !== null },
-        store: { matches: store.listMatches().length },
+        store: { kind: store.kind ?? 'custom', matches: store.listMatches().length },
       });
       return;
     }
@@ -226,7 +238,75 @@ export function createTrickFourServer(options: TrickFourServerOptions = {}): Tri
     if (req.method === 'GET' && url.pathname === '/leaderboard') {
       const limitRaw = Number(url.searchParams.get('limit') ?? '20');
       const limit = Number.isFinite(limitRaw) ? Math.min(100, Math.max(1, Math.floor(limitRaw))) : 20;
-      sendJson(res, 200, { leaderboard: store.getLeaderboard(limit) });
+      let rows: LeaderboardRow[];
+      if (store.fetchLeaderboard) {
+        // Supabase 등 원격 저장소: get_leaderboard RPC(닉네임 포함) 우선, 실패 시 캐시로 대체
+        try {
+          rows = await store.fetchLeaderboard(limit);
+        } catch (err) {
+          log('warn', 'leaderboard fetch failed; serving cached rows', err);
+          rows = store.getLeaderboard(limit);
+        }
+      } else {
+        rows = store.getLeaderboard(limit);
+      }
+      sendJson(res, 200, {
+        leaderboard: rows.map((row) => ({
+          profileId: row.profileId,
+          nickname: row.nickname ?? null,
+          mmr: row.mmr,
+          gamesPlayed: row.gamesPlayed,
+          wins: row.wins,
+          peakMmr: row.peakMmr,
+        })),
+      });
+      return;
+    }
+    if (req.method === 'DELETE' && url.pathname === '/account') {
+      // 본인 계정 삭제: 유효한 세션 토큰(로컬 tf1.* 또는 Supabase JWT)의 Authorization: Bearer 필요
+      const authHeader = req.headers.authorization;
+      const bearer = typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')
+        ? authHeader.slice(7).trim()
+        : null;
+      const token = bearer ?? url.searchParams.get('token');
+      const auth = sessions.authenticate(token);
+      if (!auth.ok) {
+        sendJson(res, 401, { error: auth.code, message: auth.message });
+        return;
+      }
+      const userId = auth.user.userId;
+      // 진행 중인 방/매칭 큐/연결을 먼저 정리한다 (방 안에 있으면 탈주 처리 후 종료)
+      queue.leave(userId);
+      for (const conn of [...connections.values()]) {
+        if (conn.user.userId !== userId) continue;
+        if (conn.roomId) {
+          rooms.getRoom(conn.roomId)?.leave(conn.id);
+          conn.roomId = null;
+        }
+        conn.closed = true;
+        connections.delete(conn.id);
+        try {
+          conn.socket.close(4002, 'ACCOUNT_DELETED');
+        } catch {
+          conn.socket.terminate();
+        }
+      }
+      try {
+        const result = await store.deleteAccount(userId);
+        log('info', `account deleted: ${userId} (anonymized ${result.anonymizedMatches})`);
+        sendJson(res, 200, {
+          deleted: result.deleted,
+          profileId: result.profileId,
+          deletedAt: result.deletedAt,
+          anonymizedMatches: result.anonymizedMatches,
+        });
+      } catch (err) {
+        log('error', 'account deletion failed', err);
+        sendJson(res, 502, {
+          error: 'DELETE_FAILED',
+          message: '계정 삭제 처리 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.',
+        });
+      }
       return;
     }
     if (req.method === 'GET' && url.pathname === '/') {
@@ -234,7 +314,7 @@ export function createTrickFourServer(options: TrickFourServerOptions = {}): Tri
         service: '@trickfour/server',
         protocolVersion: PROTOCOL_VERSION,
         rulesetVersion: RULESET_VERSION,
-        endpoints: ['/health', 'POST /auth/guest', '/leaderboard', 'WS /ws?token='],
+        endpoints: ['/health', 'POST /auth/guest', '/leaderboard', 'DELETE /account', 'WS /ws?token='],
       });
       return;
     }
@@ -694,6 +774,10 @@ export function createTrickFourServer(options: TrickFourServerOptions = {}): Tri
       });
     });
 
+  const ready = async (): Promise<void> => {
+    if (store.initialize) await store.initialize();
+  };
+
   const close = async (): Promise<void> => {
     clearInterval(heartbeat);
     queue.stop();
@@ -706,6 +790,11 @@ export function createTrickFourServer(options: TrickFourServerOptions = {}): Tri
     }
     connections.clear();
     rooms.closeAll();
+    try {
+      if (store.flush) await store.flush();
+    } catch (err) {
+      log('error', 'store flush failed on close', err);
+    }
     await new Promise<void>((resolve) => {
       wss.close(() => resolve());
       httpServer.close(() => resolve());
@@ -728,6 +817,7 @@ export function createTrickFourServer(options: TrickFourServerOptions = {}): Tri
     httpServer,
     wss,
     listen,
+    ready,
     close,
     address,
     connectionCount: () => connections.size,

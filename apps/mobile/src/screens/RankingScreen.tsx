@@ -7,7 +7,7 @@ import { Button } from '../components/Button';
 import { appController } from '../state/appController';
 import { useAppState } from '../state/useAppStore';
 import { colors, font, radius, spacing } from '../theme';
-import { shortId, tierForMmr, winRateLabel } from '../utils/format';
+import { leaderboardDisplayName, shortId, tierForMmr, winRateLabel } from '../utils/format';
 
 /** 랭킹 · 전적 — GET /leaderboard 연동 + 내 로컬 전적 + 빈 상태/오프라인 안내 */
 export function RankingScreen() {
@@ -30,7 +30,8 @@ export function RankingScreen() {
       >
         <Text style={styles.title}>랭킹 · 전적</Text>
         <Text style={styles.subtitle}>
-          서버 주소: {state.settings.serverUrl} · 전체 리더보드는 랭크전 Elo 기준 상위 20명입니다.
+          서버 주소: {state.settings.serverUrl} · 전체 리더보드는 랭크전 Elo 기준 상위 20명입니다. 닉네임이 없는 응답은
+          플레이어 ID 축약으로 표시합니다.
         </Text>
 
         {/* 내 전적 */}
@@ -64,7 +65,7 @@ export function RankingScreen() {
             </View>
           </View>
           <Text style={styles.note}>
-            내 전적은 이 기기에 저장된 랭크전 정산 기록입니다. (4단계 Supabase 연결 시 계정 전적과 동기화)
+            내 전적은 이 기기에 저장된 랭크전 정산 기록입니다. (Supabase 실연결 시 서버 계정 전적과 동기화)
           </Text>
         </View>
 
@@ -118,8 +119,13 @@ export function RankingScreen() {
                   </Text>
                   <View style={styles.colName}>
                     <Text style={styles.cellName} numberOfLines={1}>
-                      {shortId(row.profileId, 8, 4)}
+                      {leaderboardDisplayName(row)}
                     </Text>
+                    {row.nickname ? (
+                      <Text style={styles.cellId} numberOfLines={1}>
+                        {shortId(row.profileId, 8, 4)}
+                      </Text>
+                    ) : null}
                     <Text style={[styles.cellTier, { color: rowTier.color }]}>{rowTier.label}</Text>
                   </View>
                   <Text style={[styles.cell, styles.colNum, { fontWeight: '900' }]}>{row.mmr}</Text>
@@ -322,6 +328,11 @@ const styles = StyleSheet.create({
     color: colors.text,
     fontSize: font.xs,
     fontWeight: '800',
+  },
+  cellId: {
+    color: colors.textDim,
+    fontSize: font.xxs - 1,
+    fontVariant: ['tabular-nums'],
   },
   cellTier: {
     fontSize: font.xxs - 1,

@@ -6,6 +6,7 @@
 
 import { INITIAL_RATING } from '@trickfour/game-engine';
 import type {
+  AccountDeletionResult,
   FinalizeOutcome,
   FinalizeSettlement,
   LeaderboardRow,
@@ -13,7 +14,44 @@ import type {
   MatchStore,
   RatingEventRecord,
   RatingRecord,
+  StoreKind,
 } from './types.js';
+
+/** 탈퇴자 익명화 시 남기는 닉네임 (SQL delete_account 와 동일 문구) */
+export const DELETED_USER_NICKNAME = '탈퇴한 사용자';
+
+/**
+ * 스냅샷에서 한 프로필의 개인 정보를 제거한다 (SQL delete_account 와 같은 규칙).
+ * - ratings / ratingEvents 삭제
+ * - matches / finalized 정산안의 match_players 익명화 (profileId null, 닉네임 '탈퇴한 사용자')
+ * - 정산안(outcome)의 레이팅 이벤트에서 해당 프로필 제거 (멱등 마커는 유지)
+ * 반환값: 익명화한 매치 참가 기록 수
+ */
+export function scrubProfileFromSnapshot(snapshot: StoreSnapshot, profileId: string): number {
+  let anonymized = 0;
+  delete snapshot.ratings[profileId];
+  snapshot.ratingEvents = snapshot.ratingEvents.filter((event) => event.profileId !== profileId);
+
+  for (const match of Object.values(snapshot.matches)) {
+    for (const player of match.players) {
+      if (player.profileId === profileId) {
+        player.profileId = null;
+        player.nickname = DELETED_USER_NICKNAME;
+        anonymized += 1;
+      }
+    }
+  }
+  for (const settlement of Object.values(snapshot.finalized)) {
+    settlement.events = settlement.events.filter((event) => event.profileId !== profileId);
+    for (const player of settlement.players) {
+      if (player.profileId === profileId) {
+        player.profileId = null;
+        player.nickname = DELETED_USER_NICKNAME;
+      }
+    }
+  }
+  return anonymized;
+}
 
 export interface StoreSnapshot {
   ratings: Record<string, RatingRecord>;
@@ -28,6 +66,7 @@ export function emptySnapshot(): StoreSnapshot {
 }
 
 export class InMemoryMatchStore implements MatchStore {
+  readonly kind: StoreKind = 'memory';
   protected snapshot: StoreSnapshot;
 
   constructor(snapshot?: StoreSnapshot) {
@@ -156,6 +195,18 @@ export class InMemoryMatchStore implements MatchStore {
 
   getRatingEvents(profileId: string): RatingEventRecord[] {
     return this.snapshot.ratingEvents.filter((event) => event.profileId === profileId).map((event) => ({ ...event }));
+  }
+
+  /** 계정 삭제 — 레이팅·이력 삭제 + 매치 참가 기록 익명화 (SQL delete_account 와 동일 규칙) */
+  async deleteAccount(profileId: string): Promise<AccountDeletionResult> {
+    const anonymizedMatches = scrubProfileFromSnapshot(this.snapshot, profileId);
+    this.persist();
+    return {
+      deleted: true,
+      profileId,
+      deletedAt: new Date().toISOString(),
+      anonymizedMatches,
+    };
   }
 
   /** 테스트/디버그용 스냅샷 복사 */

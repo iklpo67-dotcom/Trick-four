@@ -17,6 +17,7 @@ export * from './auth/session.js';
 export * from './persistence/types.js';
 export * from './persistence/inMemoryStore.js';
 export * from './persistence/jsonFileStore.js';
+export * from './persistence/supabaseStore.js';
 export * from './persistence/finalize.js';
 export * from './rooms/TableRoom.js';
 export * from './rooms/RoomManager.js';
@@ -26,8 +27,16 @@ export * from './matchmaking/MatchmakingQueue.js';
 async function main(): Promise<void> {
   const config = loadConfig();
   const server = createTrickFourServer({ config });
+  try {
+    // Supabase 실 DB 저장소면 레이팅·닉네임 캐시를 먼저 적재한다 (실패해도 서버는 기동)
+    await server.ready();
+  } catch (err) {
+    console.error('[trickfour] 저장소 초기화 실패 — 빈 캐시로 계속 기동합니다', err);
+  }
   const { port, host } = await server.listen();
-  console.log(`[trickfour] 서버 실행 중: http://${host}:${port}  (health: /health, ws: /ws, 게스트: POST /auth/guest)`);
+  console.log(
+    `[trickfour] 서버 실행 중: http://${host}:${port}  (store: ${storeLabel(server)}, health: /health, ws: /ws, 게스트: POST /auth/guest, 계정 삭제: DELETE /account)`,
+  );
   const shutdown = (): void => {
     server
       .close()
@@ -44,4 +53,8 @@ if (invokedPath && import.meta.url === pathToFileURL(invokedPath).href) {
     console.error('[trickfour] 서버 시작 실패', err);
     process.exit(1);
   });
+}
+
+function storeLabel(server: ReturnType<typeof createTrickFourServer>): string {
+  return server.store.kind ?? 'custom';
 }

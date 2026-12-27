@@ -4,7 +4,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { BottomNav } from '../components/BottomNav';
 import { Button } from '../components/Button';
+import { LegalSheet } from '../components/LegalSheet';
 import { ModalSheet } from '../components/ModalSheet';
+import { LEGAL_DOCUMENTS, LEGAL_DOCUMENT_ORDER, type LegalDocumentKey } from '../legal/documents';
 import { appController } from '../state/appController';
 import { useAppState } from '../state/useAppStore';
 import { BRAND, colors, font, radius, spacing } from '../theme';
@@ -79,6 +81,7 @@ export function SettingsScreen() {
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
+  const [legalDoc, setLegalDoc] = useState<LegalDocumentKey | null>(null);
 
   useEffect(() => {
     setServerInput(settings.serverUrl);
@@ -135,9 +138,15 @@ export function SettingsScreen() {
     void appController.saveSettings({ [key]: !settings[key] });
   };
 
-  const handleDeleteLocal = async () => {
+  /** 계정 삭제 — 서버 세션이 있으면 DELETE /account 후 로컬 데이터 삭제, 없으면 로컬만 삭제 */
+  const handleDeleteAccount = async () => {
     setConfirmDelete(false);
-    await appController.clearLocalData();
+    setBusy('delete');
+    try {
+      await appController.deleteAccount();
+    } finally {
+      setBusy(null);
+    }
   };
 
   return (
@@ -318,20 +327,54 @@ export function SettingsScreen() {
             : null}
         </View>
 
+        {/* 약관·정책 */}
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>📄 약관 · 정책</Text>
+          <Text style={styles.cardDesc}>
+            앱 안에서 이용약관, 개인정보처리방침, 오픈소스 라이선스를 확인할 수 있습니다.
+          </Text>
+          <View style={styles.presetList}>
+            {LEGAL_DOCUMENT_ORDER.map((key) => {
+              const doc = LEGAL_DOCUMENTS[key];
+              return (
+                <Pressable
+                  key={key}
+                  onPress={() => setLegalDoc(key)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${doc.title} 보기`}
+                  style={({ pressed }) => [styles.preset, pressed && { opacity: 0.8 }]}
+                >
+                  <View style={styles.flex}>
+                    <Text style={styles.presetLabel}>
+                      {doc.icon} {doc.title}
+                    </Text>
+                    <Text style={styles.presetUrl}>최종 개정 {doc.updatedAt}</Text>
+                  </View>
+                  <Text style={styles.presetHint}>보기 ›</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+
         {/* 계정 삭제 안내 */}
         <View style={[styles.card, { borderColor: colors.danger }]}>
           <Text style={styles.cardTitle}>🗑 계정 삭제</Text>
           <Text style={styles.cardDesc}>
-            현재는 게스트(로컬) 모드입니다. 서버 SQL에는 계정·전적·프로필 익명화를 포함한 delete_account 함수가
-            준비되어 있으며, 4단계에서 Supabase Auth를 연결하면 이 버튼이 서버 계정 삭제 요청으로 동작합니다.
+            {state.token
+              ? '로그인 세션이 있으면 서버 계정의 레이팅·전적 이력을 삭제하고, 매치 참가 기록은 개인을 식별할 수 없도록 익명화한 뒤 이 기기의 데이터도 지웁니다.'
+              : '아직 서버에 연결된 세션이 없습니다(오프라인/게스트 모드). 지금은 이 기기에 저장된 게스트 데이터만 삭제할 수 있습니다.'}
           </Text>
           <Text style={styles.hint}>
-            지금은 이 기기에 저장된 게스트 토큰·전적·설정만 삭제할 수 있습니다. (서버의 매치 기록은 익명으로 남습니다)
+            {state.token
+              ? '서버 삭제 요청은 DELETE /account 로 본인 세션 토큰과 함께 전송됩니다. 삭제 후에는 되돌릴 수 없습니다.'
+              : '서버에 연결되면 같은 버튼으로 서버 계정(레이팅·전적 익명화)까지 함께 삭제할 수 있습니다.'}
           </Text>
           <Button
-            label="이 기기의 게스트 데이터 삭제"
+            label={state.token ? '계정 및 데이터 삭제' : '이 기기의 게스트 데이터 삭제'}
             variant="danger"
             small
+            loading={busy === 'delete'}
             onPress={() => setConfirmDelete(true)}
           />
         </View>
@@ -349,22 +392,34 @@ export function SettingsScreen() {
 
       <ModalSheet
         visible={confirmDelete}
-        title="기기 데이터를 삭제할까요?"
-        subtitle="이 기기에 저장된 게스트 토큰·랭크 전적·설정이 모두 지워집니다. 서버에 남은 매치 기록은 삭제되지 않습니다."
+        title={state.token ? '계정을 삭제할까요?' : '기기 데이터를 삭제할까요?'}
+        subtitle={
+          state.token
+            ? '서버 계정의 레이팅·전적·프로필이 즉시 삭제되고 매치 참가 기록은 익명화됩니다. 이 기기에 저장된 토큰·전적·설정도 함께 지워지며 되돌릴 수 없습니다.'
+            : '이 기기에 저장된 게스트 토큰·랭크 전적·설정이 모두 지워집니다. 연결된 서버 계정이 없어 서버 요청은 보내지 않습니다.'
+        }
         dismissable
         onClose={() => setConfirmDelete(false)}
         footer={
           <>
             <Button label="취소" variant="secondary" style={styles.flex} onPress={() => setConfirmDelete(false)} />
-            <Button label="삭제하기" variant="danger" style={styles.flex} onPress={() => void handleDeleteLocal()} />
+            <Button
+              label={state.token ? '계정 삭제' : '삭제하기'}
+              variant="danger"
+              style={styles.flex}
+              loading={busy === 'delete'}
+              onPress={() => void handleDeleteAccount()}
+            />
           </>
         }
       >
         <Text style={styles.hint}>
           삭제 후에는 새 게스트 세션이 자동 발급되며 MMR은 초기값 1200부터 다시 시작합니다. 설정의 서버 주소는
-          유지됩니다.
+          유지됩니다. 서버 계정 삭제에 실패하면(네트워크 오류) 데이터는 그대로 유지되고 안내가 표시됩니다.
         </Text>
       </ModalSheet>
+
+      <LegalSheet documentKey={legalDoc} visible={legalDoc !== null} onClose={() => setLegalDoc(null)} />
     </View>
   );
 }

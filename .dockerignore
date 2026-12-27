@@ -1,0 +1,35 @@
+# 트릭포 서버 Docker 빌드 컨텍스트 제외 목록 (드 컨텍스트: 저장소 루트)
+
+# 버전 관리 · CI
+.git
+.gitignore
+.github
+
+# 의존성 · 빌드 산출물 (이미지 안에서 새로 설치·빌드)
+node_modules
+**/node_modules
+**/dist
+dist-web
+web-build
+.tmp
+tmp
+coverage
+
+# Expo / 모바일 앱 (워크스페이스 해석용 package.json 만 남긴다)
+apps/mobile/*
+!apps/mobile/package.json
+apps/mobile/assets
+
+# 서버 개발용 파일 · 로컬 데이터 · 환경변수
+apps/server/test
+apps/server/data
+data
+**/.env
+**/.env.*
+!**/.env.example
+*.log
+
+# 문서 · 이미지
+docs
+**/*.md
+apps/mobile/assets/*.png
