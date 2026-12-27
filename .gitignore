@@ -48,9 +48,11 @@ $RECYCLE.BIN/
 *.swo
 *~
 
-# Expo / React Native (3단계 대비)
+# Expo / React Native (3단계)
 .expo/
 .expo-shared/
+web-build/
+dist-web/
 apps/mobile/android/
 apps/mobile/ios/
 *.jks

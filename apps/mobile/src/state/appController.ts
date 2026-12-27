@@ -1,0 +1,675 @@
+/**
+ * 앱 컨트롤러 — 스토어와 네트워크(WebSocket/HTTP) · 오프라인 연습 엔진을 연결한다.
+ *
+ * 화면(React 컴포넌트)은 이 컨트롤러의 메서드만 호출하고 store를 구독한다.
+ * 순수 로직(리듀서·합법 수·오프라인 매치)은 별도 모듈로 분리되어 단위 테스트된다.
+ */
+
+import type { Seat } from '@trickfour/game-engine';
+import { Platform, Vibration } from 'react-native';
+
+import { defaultServerUrl, normalizeServerUrl, toWsUrl } from '../net/config';
+import type { ClientAction, PublicUser } from '../net/protocol';
+import { fetchHealth, fetchLeaderboard, requestGuestSession } from '../net/session';
+import { TrickFourSocket, type SocketStatus } from '../net/socket';
+import { createDefaultStorage } from '../net/storage';
+import { STORAGE_KEYS, loadJson, saveJson, type StorageAdapter } from '../net/storageCore';
+import { isValidInviteCode, newRequestId, normalizeInviteCode } from '../utils/codes';
+import {
+  applyLocalNotice,
+  applyServerMessage,
+  createInitialState,
+  dismissNotice as dismissNoticeInState,
+  offlineFinalizeFromView,
+  type AppState,
+  type FinalizeState,
+  type MatchSeatInfo,
+  type MatchState,
+  type NoticeKind,
+  type ProfileStats,
+  type Route,
+  type SettingsState,
+  type TimerState,
+} from './appState';
+import { createStore, type Store } from './createStore';
+import { OfflineMatch, offlineDeadlineForPhase } from './offlineMatch';
+
+interface StoredSession {
+  token: string;
+  user: PublicUser;
+}
+
+const BOT_NAMES: Record<number, string> = { 1: 'AI 달', 2: 'AI 별', 3: 'AI 구름' };
+const OFFLINE_BOT_DELAY_MS = 450;
+
+function messageOf(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message.length > 0) return error.message;
+  return fallback;
+}
+
+export class AppController {
+  readonly store: Store<AppState>;
+
+  private storage: StorageAdapter | null = null;
+  private initPromise: Promise<void> | null = null;
+  private connecting: Promise<void> | null = null;
+  private socket: TrickFourSocket | null = null;
+  private wasReconnecting = false;
+
+  private offline: OfflineMatch | null = null;
+  private offlineBotTimer: ReturnType<typeof setTimeout> | null = null;
+  private offlineTickTimer: ReturnType<typeof setInterval> | null = null;
+  private offlineDeadline: number | null = null;
+  private offlineDecisionPhase: string | null = null;
+
+  private requeue: { mode: 'casual' | 'ranked'; allowBotFill: boolean } | null = null;
+
+  constructor() {
+    this.store = createStore(createInitialState(defaultServerUrl(Platform.OS)));
+  }
+
+  // -------------------------------------------------------------------------
+  // 초기화 · 저장소
+  // -------------------------------------------------------------------------
+
+  /** 앱 시작 시 1회: 저장된 설정·프로필·세션 불러오기 */
+  init(): Promise<void> {
+    if (!this.initPromise) this.initPromise = this.doInit();
+    return this.initPromise;
+  }
+
+  private async doInit(): Promise<void> {
+    try {
+      this.storage = await createDefaultStorage();
+      const [settings, profile, session] = await Promise.all([
+        loadJson<Partial<SettingsState>>(this.storage, STORAGE_KEYS.settings),
+        loadJson<ProfileStats>(this.storage, STORAGE_KEYS.profile),
+        loadJson<StoredSession>(this.storage, STORAGE_KEYS.session),
+      ]);
+      this.store.setState((state) => ({
+        hydrated: true,
+        storageKind: this.storage?.kind ?? 'memory',
+        settings: {
+          ...state.settings,
+          ...(settings ?? {}),
+          serverUrl: this.safeServerUrl(settings?.serverUrl, state.settings.serverUrl),
+        },
+        profile: profile
+          ? {
+              mmr: typeof profile.mmr === 'number' ? profile.mmr : state.profile.mmr,
+              gamesPlayed: typeof profile.gamesPlayed === 'number' ? profile.gamesPlayed : state.profile.gamesPlayed,
+              wins: typeof profile.wins === 'number' ? profile.wins : state.profile.wins,
+              peakMmr: typeof profile.peakMmr === 'number' ? profile.peakMmr : state.profile.peakMmr,
+            }
+          : state.profile,
+        token: session?.token ?? null,
+        user: session?.user ?? null,
+      }));
+    } catch {
+      this.store.setState({ hydrated: true });
+    }
+  }
+
+  private safeServerUrl(candidate: string | undefined, fallback: string): string {
+    if (!candidate) return fallback;
+    try {
+      return normalizeServerUrl(candidate);
+    } catch {
+      return fallback;
+    }
+  }
+
+  private async persistSettings(): Promise<void> {
+    if (this.storage) await saveJson(this.storage, STORAGE_KEYS.settings, this.store.getState().settings);
+  }
+
+  private async persistSession(token: string | null, user: PublicUser | null): Promise<void> {
+    if (!this.storage) return;
+    if (token && user) await saveJson(this.storage, STORAGE_KEYS.session, { token, user } satisfies StoredSession);
+    else await this.storage.removeItem(STORAGE_KEYS.session);
+  }
+
+  // -------------------------------------------------------------------------
+  // 공지(토스트)
+  // -------------------------------------------------------------------------
+
+  showNotice(text: string, kind: NoticeKind = 'info'): void {
+    this.store.setState((state) => applyLocalNotice(state, text, kind));
+  }
+
+  dismissNotice(id: number): void {
+    this.store.setState((state) => dismissNoticeInState(state, id));
+  }
+
+  navigate(route: Route): void {
+    const state = this.store.getState();
+    if (state.route === route) return;
+    this.store.setState({ route });
+  }
+
+  // -------------------------------------------------------------------------
+  // 세션 · 네트워크 연결
+  // -------------------------------------------------------------------------
+
+  /** 저장된 게스트 세션이 없으면 POST /auth/guest 로 발급 */
+  async ensureSession(forceNew = false): Promise<{ token: string; user: PublicUser }> {
+    const state = this.store.getState();
+    if (!forceNew && state.token && state.user) return { token: state.token, user: state.user };
+
+    const session = await requestGuestSession(state.settings.serverUrl, state.settings.nickname);
+    this.store.setState({ token: session.token, user: session.user });
+    await this.persistSession(session.token, session.user);
+    if (session.protocolVersion && session.protocolVersion !== '1.0.0') {
+      this.showNotice(`서버 프로토콜(${session.protocolVersion})과 앱(1.0.0)이 다릅니다.`, 'error');
+    }
+    return { token: session.token, user: session.user };
+  }
+
+  /** WebSocket 연결 보장 (최초 1회 연결, 이미 연결됐으면 즉시 반환) */
+  async connectNetwork(): Promise<void> {
+    if (this.socket && this.socket.isConnected()) return;
+    if (this.socket) {
+      // 이미 소켓이 있으면(재접속 중) 새로 만들지 않고 열릴 때까지 기다린다.
+      try {
+        await this.socket.waitForOpen(12_000);
+        this.store.setState({ connection: 'connected' });
+        return;
+      } catch (error) {
+        this.disposeSocket();
+        throw new Error(messageOf(error, '서버에 연결할 수 없습니다.'));
+      }
+    }
+    if (this.connecting) return this.connecting;
+    this.connecting = this.doConnect();
+    try {
+      await this.connecting;
+    } finally {
+      this.connecting = null;
+    }
+  }
+
+  private async doConnect(): Promise<void> {
+    this.store.setState({ connection: 'connecting' });
+    try {
+      const session = await this.ensureSession();
+      const url = toWsUrl(this.store.getState().settings.serverUrl, session.token);
+      const socket = new TrickFourSocket(url, {
+        onMessage: (message) => this.handleServerMessage(message),
+        onStatus: (status) => this.handleSocketStatus(status),
+      });
+      this.socket = socket;
+      socket.connect();
+      await socket.waitForOpen();
+    } catch (error) {
+      this.disposeSocket();
+      this.store.setState({ connection: 'idle' });
+      throw new Error(messageOf(error, '서버에 연결할 수 없습니다.'));
+    }
+  }
+
+  private disposeSocket(): void {
+    const socket = this.socket;
+    this.socket = null;
+    if (socket) socket.close();
+  }
+
+  private handleSocketStatus(status: SocketStatus): void {
+    const connection: AppState['connection'] =
+      status === 'connected'
+        ? 'connected'
+        : status === 'connecting'
+          ? 'connecting'
+          : status === 'reconnecting'
+            ? 'reconnecting'
+            : 'idle';
+    this.store.setState({ connection });
+
+    if (status === 'reconnecting') {
+      this.wasReconnecting = true;
+      this.showNotice('연결이 끊어졌습니다. 자동으로 재접속합니다…', 'info');
+    } else if (status === 'connected' && this.wasReconnecting) {
+      this.wasReconnecting = false;
+      this.showNotice('연결이 복구되었습니다.', 'success');
+      const state = this.store.getState();
+      if (this.socket && (state.room || state.match)) this.socket.send({ type: 'requestState' });
+    } else if (status === 'closed') {
+      this.wasReconnecting = false;
+    }
+  }
+
+  private handleServerMessage(message: Parameters<typeof applyServerMessage>[1]): void {
+    if (message.type === 'actionRejected' && message.code === 'STALE_STATE' && this.socket) {
+      // 낡은 상태 버전으로 거부됨 → 최신 스냅샷을 요청 (사용자가 다시 시도)
+      this.socket.send({ type: 'requestState' });
+    }
+
+    const before = this.store.getState();
+    const next = applyServerMessage(before, message);
+    if (next !== before) this.store.setState(next);
+
+    if (next.profile !== before.profile && this.storage) {
+      void saveJson(this.storage, STORAGE_KEYS.profile, next.profile);
+    }
+
+    if (message.type === 'queueLeft' && this.requeue) {
+      const pending = this.requeue;
+      this.requeue = null;
+      if (this.socket?.isConnected()) {
+        this.store.setState({
+          route: 'matchmaking',
+          queue: { ticketId: '', mode: pending.mode, position: 0, startedAt: Date.now(), allowBotFill: pending.allowBotFill },
+        });
+        this.socket.send({ type: 'enqueue', requestId: newRequestId(), mode: pending.mode, allowBotFill: pending.allowBotFill });
+      }
+    }
+  }
+
+  private async ensureConnected(): Promise<boolean> {
+    try {
+      await this.connectNetwork();
+      return true;
+    } catch (error) {
+      this.showNotice(messageOf(error, '서버에 연결할 수 없습니다. 오프라인 연습을 이용해 주세요.'), 'error');
+      return false;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 로비: 매칭 · 친선 방
+  // -------------------------------------------------------------------------
+
+  async enqueue(mode: 'casual' | 'ranked', allowBotFill: boolean): Promise<void> {
+    if (!(await this.ensureConnected())) return;
+    this.store.setState({
+      queue: { ticketId: '', mode, position: 0, startedAt: Date.now(), allowBotFill },
+    });
+    this.socket?.send({ type: 'enqueue', requestId: newRequestId(), mode, allowBotFill });
+  }
+
+  /** 대기 중 AI 봇 충원 옵션 변경 → 취소 후 같은 모드로 재등록 */
+  changeQueueBotFill(allowBotFill: boolean): void {
+    const queue = this.store.getState().queue;
+    if (!queue || queue.allowBotFill === allowBotFill) return;
+    if (!this.socket?.isConnected()) return;
+    this.store.setState({ queue: { ...queue, allowBotFill } });
+    this.requeue = { mode: queue.mode, allowBotFill };
+    this.socket.send({ type: 'cancelQueue', requestId: newRequestId() });
+  }
+
+  cancelQueue(): void {
+    this.requeue = null;
+    if (this.socket?.send({ type: 'cancelQueue', requestId: newRequestId() })) {
+      this.store.setState((state) => ({
+        queue: null,
+        route: state.route === 'matchmaking' ? 'home' : state.route,
+      }));
+    } else {
+      this.store.setState({ queue: null, route: 'home' });
+    }
+  }
+
+  async createRoom(): Promise<void> {
+    if (!(await this.ensureConnected())) return;
+    this.socket?.send({ type: 'createRoom', requestId: newRequestId() });
+  }
+
+  async joinRoom(rawCode: string): Promise<boolean> {
+    const code = normalizeInviteCode(rawCode);
+    if (!isValidInviteCode(code)) {
+      this.showNotice('초대 코드는 영문 대문자/숫자 6자리입니다.', 'error');
+      return false;
+    }
+    if (!(await this.ensureConnected())) return false;
+    this.socket?.send({ type: 'joinRoom', requestId: newRequestId(), inviteCode: code });
+    return true;
+  }
+
+  setReady(ready: boolean): void {
+    this.socket?.send({ type: 'setReady', requestId: newRequestId(), ready });
+  }
+
+  addBot(seat?: Seat): void {
+    this.socket?.send({ type: 'addBot', requestId: newRequestId(), ...(seat !== undefined ? { seat } : {}) });
+  }
+
+  fillBots(): void {
+    this.socket?.send({ type: 'fillBots', requestId: newRequestId() });
+  }
+
+  removeBot(seat: Seat): void {
+    this.socket?.send({ type: 'removeBot', requestId: newRequestId(), seat });
+  }
+
+  startMatch(): void {
+    this.socket?.send({ type: 'startMatch', requestId: newRequestId() });
+  }
+
+  /** 방(또는 오프라인 연습) 나가기 → 로비 복귀 */
+  leaveRoom(): void {
+    const state = this.store.getState();
+    if (state.playMode === 'offline') {
+      this.quitOffline();
+      return;
+    }
+    if (this.socket?.isConnected()) this.socket.send({ type: 'leaveRoom', requestId: newRequestId() });
+    this.store.setState({
+      route: 'home',
+      room: null,
+      queue: null,
+      match: null,
+      timer: null,
+      bombWindow: null,
+      connections: null,
+      finalize: null,
+      rejection: null,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 게임 액션 (온라인/오프라인 공통 진입점)
+  // -------------------------------------------------------------------------
+
+  sendAction(action: ClientAction): boolean {
+    const state = this.store.getState();
+    if (state.playMode === 'offline') return this.sendOfflineAction(action);
+    if (!this.socket?.isConnected()) {
+      this.showNotice('서버 연결이 끊어져 있습니다. 재접속을 기다리는 중…', 'error');
+      return false;
+    }
+    if (!state.match) {
+      this.showNotice('진행 중인 게임이 없습니다.', 'error');
+      return false;
+    }
+    this.socket.sendAction(action, state.match.stateVersion);
+    return true;
+  }
+
+  // -------------------------------------------------------------------------
+  // 오프라인 연습 모드 (1사람 + AI 3명)
+  // -------------------------------------------------------------------------
+
+  private offlineSeats(): MatchSeatInfo[] {
+    const nickname = this.store.getState().user?.nickname ?? '나';
+    return [
+      { seat: 0, nickname, isBot: false },
+      { seat: 1, nickname: BOT_NAMES[1]!, isBot: true },
+      { seat: 2, nickname: BOT_NAMES[2]!, isBot: true },
+      { seat: 3, nickname: BOT_NAMES[3]!, isBot: true },
+    ];
+  }
+
+  startOfflinePractice(options: { seed?: number; targetScore?: number } = {}): void {
+    this.disposeSocket();
+    this.requeue = null;
+    this.clearOfflineTimers();
+
+    const offline = new OfflineMatch({ seed: options.seed, targetScore: options.targetScore ?? 1000, you: 0 });
+    this.offline = offline;
+    this.offlineDeadline = null;
+    this.offlineDecisionPhase = null;
+
+    this.store.setState({
+      playMode: 'offline',
+      route: 'table',
+      connection: 'idle',
+      room: null,
+      queue: null,
+      finalize: null,
+      rejection: null,
+      timer: null,
+      bombWindow: null,
+      connections: null,
+      match: {
+        matchId: offline.id,
+        mode: 'custom',
+        seats: this.offlineSeats(),
+        stateVersion: offline.stateVersion,
+        view: offline.view,
+      },
+    });
+
+    this.offlineTickTimer = setInterval(() => this.tickOfflineTimeout(), 250);
+    this.syncOfflineState();
+    this.scheduleOfflineBots();
+    this.showNotice('오프라인 연습 시작 — 나 1명 + AI 봇 3명', 'info');
+  }
+
+  quitOffline(): void {
+    this.clearOfflineTimers();
+    this.offline = null;
+    this.store.setState({
+      playMode: 'network',
+      route: 'home',
+      match: null,
+      timer: null,
+      bombWindow: null,
+      finalize: null,
+      rejection: null,
+      connections: null,
+    });
+  }
+
+  private clearOfflineTimers(): void {
+    if (this.offlineBotTimer) {
+      clearTimeout(this.offlineBotTimer);
+      this.offlineBotTimer = null;
+    }
+    if (this.offlineTickTimer) {
+      clearInterval(this.offlineTickTimer);
+      this.offlineTickTimer = null;
+    }
+    this.offlineDeadline = null;
+    this.offlineDecisionPhase = null;
+  }
+
+  private sendOfflineAction(action: ClientAction): boolean {
+    const offline = this.offline;
+    if (!offline) return false;
+    const result = offline.applyHumanAction(action);
+    if (!result.ok) {
+      this.showNotice(result.message || `액션이 거부되었습니다 (${result.code})`, 'error');
+      return false;
+    }
+    this.offlineDeadline = null;
+    this.offlineDecisionPhase = null;
+    this.syncOfflineState();
+    this.scheduleOfflineBots();
+    return true;
+  }
+
+  private syncOfflineState(): void {
+    const offline = this.offline;
+    if (!offline) return;
+    const view = offline.view;
+    const needsHuman = offline.needsHumanAction();
+    let timer: TimerState | null = null;
+
+    if (needsHuman) {
+      if (this.offlineDeadline === null || this.offlineDecisionPhase !== view.phase) {
+        this.offlineDeadline = Date.now() + offlineDeadlineForPhase(view.phase);
+        this.offlineDecisionPhase = view.phase;
+      }
+      timer = {
+        seat: offline.you,
+        seats: [offline.you],
+        deadlineEpochMs: this.offlineDeadline,
+        phase: view.phase,
+        remainingMs: offlineDeadlineForPhase(view.phase),
+        receivedAt: Date.now(),
+      };
+    } else {
+      this.offlineDeadline = null;
+      this.offlineDecisionPhase = null;
+    }
+
+    const match: MatchState = {
+      matchId: offline.id,
+      mode: 'custom',
+      seats: this.offlineSeats(),
+      stateVersion: offline.stateVersion,
+      view,
+    };
+    const finalize: FinalizeState | null = view.phase === 'MATCH_END' ? offlineFinalizeFromView(view, offline.id) : null;
+    this.store.setState({ match, timer, finalize, bombWindow: null });
+  }
+
+  private scheduleOfflineBots(): void {
+    if (this.offlineBotTimer) {
+      clearTimeout(this.offlineBotTimer);
+      this.offlineBotTimer = null;
+    }
+    const offline = this.offline;
+    if (!offline) return;
+    if (offline.nextBotAction() === null) {
+      this.syncOfflineState();
+      return;
+    }
+    this.offlineBotTimer = setTimeout(() => {
+      this.offlineBotTimer = null;
+      const current = this.offline;
+      if (!current) return;
+      if (current.stepBot()) this.syncOfflineState();
+      this.scheduleOfflineBots();
+    }, OFFLINE_BOT_DELAY_MS);
+  }
+
+  private tickOfflineTimeout(): void {
+    const offline = this.offline;
+    if (!offline || !offline.needsHumanAction() || this.offlineDeadline === null) return;
+    if (Date.now() < this.offlineDeadline) return;
+    const result = offline.applyTimeout();
+    if (!result || !result.ok) return;
+    this.showNotice('시간 초과 — 자동으로 진행했습니다.', 'info');
+    this.offlineDeadline = null;
+    this.offlineDecisionPhase = null;
+    this.syncOfflineState();
+    this.scheduleOfflineBots();
+  }
+
+  // -------------------------------------------------------------------------
+  // 랭킹 / 설정
+  // -------------------------------------------------------------------------
+
+  async loadLeaderboard(): Promise<void> {
+    const state = this.store.getState();
+    this.store.setState({ leaderboard: { ...state.leaderboard, status: 'loading', error: null } });
+    try {
+      const rows = await fetchLeaderboard(state.settings.serverUrl, 20);
+      this.store.setState({ leaderboard: { status: 'ready', rows, error: null, updatedAt: Date.now() } });
+    } catch (error) {
+      this.store.setState({
+        leaderboard: {
+          status: 'error',
+          rows: [],
+          error: messageOf(error, '랭킹을 불러오지 못했습니다.'),
+          updatedAt: null,
+        },
+      });
+    }
+  }
+
+  async saveSettings(
+    patch: Partial<Pick<SettingsState, 'haptics' | 'effects' | 'serverUrl' | 'nickname'>>,
+  ): Promise<{ ok: boolean; message?: string }> {
+    const state = this.store.getState();
+    let serverUrl = state.settings.serverUrl;
+    if (patch.serverUrl !== undefined) {
+      try {
+        serverUrl = normalizeServerUrl(patch.serverUrl);
+      } catch (error) {
+        return { ok: false, message: messageOf(error, '서버 주소가 올바르지 않습니다.') };
+      }
+    }
+    const nickname = patch.nickname !== undefined ? patch.nickname.trim().slice(0, 24) : state.settings.nickname;
+    const changedServer = serverUrl !== state.settings.serverUrl;
+    const settings: SettingsState = { ...state.settings, ...patch, serverUrl, nickname };
+
+    if (changedServer) {
+      // 서버가 바뀌면 기존 토큰은 다른 서버에서 유효하지 않으므로 세션을 초기화한다.
+      this.disposeSocket();
+      this.store.setState({
+        settings,
+        token: null,
+        user: null,
+        connection: 'idle',
+        room: null,
+        queue: null,
+        match: null,
+        timer: null,
+        bombWindow: null,
+        connections: null,
+        finalize: null,
+        rejection: null,
+        route: 'home',
+      });
+      await this.persistSession(null, null);
+    } else {
+      this.store.setState({ settings });
+    }
+    await this.persistSettings();
+    return { ok: true };
+  }
+
+  async testServerUrl(rawUrl: string): Promise<{ ok: boolean; message: string }> {
+    try {
+      const base = normalizeServerUrl(rawUrl);
+      const health = await fetchHealth(base);
+      return {
+        ok: true,
+        message: `연결 성공 — ${health.service} · protocol ${health.protocolVersion} · 룰셋 ${health.rulesetVersion}`,
+      };
+    } catch (error) {
+      return { ok: false, message: messageOf(error, '서버에 연결할 수 없습니다.') };
+    }
+  }
+
+  /** 현재 닉네임으로 게스트 세션 재발급 (닉네임 변경 후) */
+  async reissueSession(): Promise<{ ok: boolean; message: string }> {
+    try {
+      const session = await this.ensureSession(true);
+      if (this.socket) {
+        this.disposeSocket();
+        await this.connectNetwork();
+      }
+      return { ok: true, message: `'${session.user.nickname}' 닉네임으로 새 게스트 세션을 발급했습니다.` };
+    } catch (error) {
+      return { ok: false, message: messageOf(error, '세션을 발급하지 못했습니다.') };
+    }
+  }
+
+  /** 기기의 게스트 데이터(토큰·전적·설정) 삭제 — 4단계 서버 계정 삭제 전 임시 로컬 정리 */
+  async clearLocalData(): Promise<void> {
+    this.disposeSocket();
+    this.clearOfflineTimers();
+    this.offline = null;
+    this.requeue = null;
+    if (this.storage) {
+      await this.storage.removeItem(STORAGE_KEYS.session);
+      await this.storage.removeItem(STORAGE_KEYS.profile);
+      await this.storage.removeItem(STORAGE_KEYS.settings);
+    }
+    const serverUrl = this.store.getState().settings.serverUrl;
+    const storageKind = this.store.getState().storageKind;
+    this.store.setState({ ...createInitialState(serverUrl), hydrated: true, storageKind });
+    this.showNotice('이 기기의 게스트 데이터를 삭제했습니다.', 'success');
+  }
+
+  /** 다음 라운드 시작 (오프라인에서는 엔진 beginNextRound, 온라인은 액션 전송) */
+  beginNextRound(): void {
+    this.sendAction({ type: 'beginNextRound' });
+  }
+
+  /** 가벼운 진동 피드백 (설정의 진동 옵션 존중) */
+  pulseHaptic(): void {
+    if (!this.store.getState().settings.haptics) return;
+    if (Platform.OS === 'web') return;
+    try {
+      Vibration.vibrate(20);
+    } catch {
+      /* 지원하지 않는 기기 무시 */
+    }
+  }
+}
+
+/** 앱 전역 싱글턴 컨트롤러 */
+export const appController = new AppController();

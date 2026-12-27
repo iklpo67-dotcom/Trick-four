@@ -1,0 +1,993 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import {
+  nextSeat,
+  partnerOf,
+  previousSeat,
+  rankLabel,
+  type Card,
+  type LegalPlay,
+  type Seat,
+  type Team,
+} from '@trickfour/game-engine';
+
+import { Button } from '../components/Button';
+import { DragonGiftModal } from '../components/DragonGiftModal';
+import { HandFan } from '../components/HandFan';
+import { ModalSheet } from '../components/ModalSheet';
+import { ScoreHeader } from '../components/ScoreHeader';
+import { SeatBadge, type SeatBadgeProps } from '../components/SeatBadge';
+import { TrickArea } from '../components/TrickArea';
+import { TurnTimerBar } from '../components/TurnTimerBar';
+import { WishModal } from '../components/WishModal';
+import { appController } from '../state/appController';
+import type { AppState } from '../state/appState';
+import {
+  EMPTY_EXCHANGE_SLOTS,
+  EXCHANGE_SLOT_ORDER,
+  assignExchangeCard,
+  clearExchangeSlot,
+  findHandCard,
+  findMatchingPlay,
+  firstEmptySlot,
+  getViewLegalPlays,
+  isExchangeComplete,
+  playableCardIds,
+  toggleCardSelection,
+  type ExchangeSlot,
+  type ExchangeSlots,
+} from '../state/legal';
+import { useAppState } from '../state/useAppStore';
+import { cardFace, colors, comboLabel, font, radius, spacing } from '../theme';
+import { seatRelationLabel, teamRelation } from '../utils/format';
+
+function connectionText(connection: AppState['connection']): string {
+  if (connection === 'connected') return '온라인';
+  if (connection === 'connecting') return '연결 중…';
+  if (connection === 'reconnecting') return '재접속 중…';
+  return '오프라인';
+}
+
+/**
+ * 게임 테이블 (핵심 화면)
+ * - 상·좌·우 상대 좌석 + 하단 내 손패, 중앙 트릭 영역, 턴 타이머
+ * - 페이즈별 컨트롤: 그랜드 콜 · 교환 · 스몰 콜 · 플레이/폭탄/패스 · 용 양도 · 소원 · 라운드/매치 결과
+ */
+export function TableScreen() {
+  const state = useAppState();
+  const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+
+  const { match, settings, playMode, connection, finalize, room } = state;
+  const view = match?.view ?? null;
+  const version = match?.stateVersion ?? 0;
+
+  const [selected, setSelected] = useState<string[]>([]);
+  const [wishOpen, setWishOpen] = useState(false);
+  const [pendingPlay, setPendingPlay] = useState<LegalPlay | null>(null);
+  const [slots, setSlots] = useState<ExchangeSlots>(EMPTY_EXCHANGE_SLOTS);
+  const [activeSlot, setActiveSlot] = useState<ExchangeSlot>('toPrevious');
+  const [leaveOpen, setLeaveOpen] = useState(false);
+
+  // 새 상태 버전이 오면 카드 선택/소원 모달 초기화
+  useEffect(() => {
+    setSelected([]);
+    setPendingPlay(null);
+    setWishOpen(false);
+  }, [version]);
+
+  // 교환 단계 진입/이탈 시 슬롯 초기화
+  useEffect(() => {
+    if (view?.phase !== 'EXCHANGE') {
+      setSlots(EMPTY_EXCHANGE_SLOTS);
+      setActiveSlot('toPrevious');
+    }
+  }, [view?.phase]);
+
+  // 내 차례/결정 차례가 되면 진동 피드백
+  const status = view?.status;
+  useEffect(() => {
+    if (status === 'YOUR_LEAD' || status === 'YOUR_TURN' || status === 'GRAND_DECISION' || status === 'SMALL_DECISION' || status === 'EXCHANGE_PICK') {
+      appController.pulseHaptic();
+    }
+    // version이 바뀔 때만 울리도록 status 의존 대신 version을 감시한다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [version]);
+
+  const legalPlays = useMemo(() => (view ? getViewLegalPlays(view) : []), [view]);
+  const playableIds = useMemo(() => playableCardIds(legalPlays), [legalPlays]);
+  const matchedPlay = useMemo(() => findMatchingPlay(legalPlays, selected), [legalPlays, selected]);
+
+  if (!match || !view) {
+    return (
+      <View style={[styles.root, styles.center, { paddingTop: insets.top + spacing.xl }]}>
+        <Text style={styles.loadingTitle}>게임 상태를 불러오는 중…</Text>
+        <Text style={styles.loadingDesc}>서버에서 좌석별 화면을 받으면 테이블이 열립니다.</Text>
+        <View style={{ marginTop: spacing.xl, minWidth: 180 }}>
+          <Button label="로비로 돌아가기" variant="secondary" onPress={() => appController.leaveRoom()} />
+        </View>
+      </View>
+    );
+  }
+
+  const you = view.you;
+  const topSeat = partnerOf(you);
+  const leftSeat = previousSeat(you);
+  const rightSeat = nextSeat(you);
+  const ourTeam = (you % 2) as Team;
+  const theirTeam = ((ourTeam + 1) % 2) as Team;
+
+  const names: Record<Seat, string> = { 0: '플레이어 1', 1: '플레이어 2', 2: '플레이어 3', 3: '플레이어 4' };
+  for (const seatInfo of match.seats) names[seatInfo.seat] = seatInfo.nickname;
+
+  const seatMeta = (seat: Seat) => match.seats.find((info) => info.seat === seat);
+  const seatConn = (seat: Seat) => state.connections?.find((entry) => entry.seat === seat);
+
+  const badgeProps = (seat: Seat): SeatBadgeProps => {
+    const info = seatMeta(seat);
+    const conn = seatConn(seat);
+    const finished = view.finishOrder.includes(seat);
+    const call: 'GRAND' | 'SMALL' | null = view.grandCalls[seat] ? 'GRAND' : view.smallCalls[seat] ? 'SMALL' : null;
+    return {
+      seat,
+      nickname: names[seat]!,
+      relation: teamRelation(you, seat),
+      handCount: view.handCounts[seat],
+      isTurn: (view.phase === 'PLAY' || view.phase === 'DRAGON_GIFT') && view.turnSeat === seat && !finished,
+      isBot: info?.isBot ?? false,
+      connected: conn ? conn.connected : true,
+      botControlled: conn ? conn.botControlled : false,
+      abandoned: false,
+      call,
+      finished,
+      isDealer: view.dealerSeat === seat,
+    };
+  };
+
+  const exchangeMode = view.phase === 'EXCHANGE' && view.legal.mustSubmitExchange;
+  const exchangeSelected = exchangeMode
+    ? EXCHANGE_SLOT_ORDER.map((key) => slots[key]).filter((id): id is string => id !== null)
+    : selected;
+  const slotLabels: Record<string, string> = {};
+  if (exchangeMode) {
+    if (slots.toPrevious) slotLabels[slots.toPrevious] = '왼쪽';
+    if (slots.toPartner) slotLabels[slots.toPartner] = '팀원';
+    if (slots.toNext) slotLabels[slots.toNext] = '오른쪽';
+  }
+
+  const isMyTurn = view.status === 'YOUR_LEAD' || view.status === 'YOUR_TURN';
+
+  const handleCardPress = (cardId: string) => {
+    if (exchangeMode) {
+      const existing = EXCHANGE_SLOT_ORDER.find((key) => slots[key] === cardId);
+      if (existing) {
+        setSlots((prev) => clearExchangeSlot(prev, existing));
+        setActiveSlot(existing);
+        return;
+      }
+      const next = assignExchangeCard(slots, activeSlot, cardId);
+      setSlots(next);
+      const nextEmpty = firstEmptySlot(next);
+      if (nextEmpty) setActiveSlot(nextEmpty);
+      return;
+    }
+    setSelected((prev) => toggleCardSelection(prev, cardId));
+  };
+
+  const handleSlotPress = (slot: ExchangeSlot) => {
+    if (slots[slot] !== null) setSlots((prev) => clearExchangeSlot(prev, slot));
+    setActiveSlot(slot);
+  };
+
+  const submitExchange = () => {
+    if (!isExchangeComplete(slots)) return;
+    appController.sendAction({
+      type: 'submitExchange',
+      pick: { toNext: slots.toNext as string, toPartner: slots.toPartner as string, toPrevious: slots.toPrevious as string },
+    });
+  };
+
+  const handlePass = () => {
+    appController.sendAction({ type: 'pass' });
+    setSelected([]);
+  };
+
+  const handleSubmitPlay = () => {
+    if (!matchedPlay) return;
+    if (matchedPlay.canDeclareWish) {
+      setPendingPlay(matchedPlay);
+      setWishOpen(true);
+      return;
+    }
+    appController.sendAction({ type: 'playCards', cardIds: matchedPlay.cardIds });
+  };
+
+  const handleWishSelect = (rank: number | null) => {
+    const play = pendingPlay;
+    setWishOpen(false);
+    setPendingPlay(null);
+    if (!play) return;
+    appController.sendAction({
+      type: 'playCards',
+      cardIds: play.cardIds,
+      ...(rank !== null ? { wish: rank } : {}),
+    });
+  };
+
+  const yourExchangeNames = view.yourExchangePick
+    ? [view.yourExchangePick.toPrevious, view.yourExchangePick.toPartner, view.yourExchangePick.toNext]
+        .map((id) => findHandCard(view, id))
+        .filter((card): card is Card => card !== null)
+        .map((card) => cardFace(card).name)
+        .join(' · ')
+    : '';
+
+  const opponentSeats = ([0, 1, 2, 3] as Seat[])
+    .filter((seat) => seat % 2 !== you % 2)
+    .map((seat) => ({ seat, nickname: names[seat]! }));
+
+  const roundResult = view.roundResult;
+  const canAdvanceEarly = playMode === 'offline' || match.mode !== 'custom' || room?.hostSeat === you;
+
+  const timerLabel = state.timer
+    ? state.timer.phase === 'PLAY'
+      ? state.timer.seat === you
+        ? '내 턴 제한 시간'
+        : `${names[state.timer.seat]} 턴 제한 시간`
+      : state.timer.seat === you
+        ? '내 결정 제한 시간'
+        : `${names[state.timer.seat]} 결정 제한 시간`
+    : '';
+
+  // -------------------------------------------------------------------------
+  // 페이즈별 액션 컨트롤
+  // -------------------------------------------------------------------------
+
+  const renderActionPanel = () => {
+    switch (view.status) {
+      case 'GRAND_DECISION':
+        return (
+          <View style={styles.panelBox}>
+            <Text style={styles.promptTitle}>그랜드 콜 하시겠습니까?</Text>
+            <Text style={styles.promptDesc}>첫 번째로 아웃하면 우리 팀 +200 · 실패하면 −200</Text>
+            <View style={styles.actionRow}>
+              <Button
+                label="그랜드 콜!"
+                variant="gold"
+                style={styles.flex}
+                onPress={() => appController.sendAction({ type: 'decideGrandCall', call: true })}
+              />
+              <Button
+                label="안 함"
+                variant="secondary"
+                style={styles.flex}
+                onPress={() => appController.sendAction({ type: 'decideGrandCall', call: false })}
+              />
+            </View>
+          </View>
+        );
+
+      case 'GRAND_WAITING': {
+        const decided = view.grandDecided.filter(Boolean).length;
+        return (
+          <View style={styles.panelBox}>
+            <Text style={styles.waitTitle}>다른 플레이어의 그랜드 콜 결정을 기다리는 중… ({decided}/4)</Text>
+            <Text style={styles.waitDesc}>모두 결정하면 카드 6장을 더 받고 교환 단계로 넘어갑니다.</Text>
+          </View>
+        );
+      }
+
+      case 'EXCHANGE_PICK': {
+        const slotDefs: { key: ExchangeSlot; label: string }[] = [
+          { key: 'toPrevious', label: `← 왼쪽 ${names[leftSeat]}` },
+          { key: 'toPartner', label: `↑ 팀원 ${names[topSeat]}` },
+          { key: 'toNext', label: `→ 오른쪽 ${names[rightSeat]}` },
+        ];
+        return (
+          <View style={styles.panelBox}>
+            <Text style={styles.promptTitle}>카드 3장 교환 — 슬롯을 고르고 손패 카드를 누르세요</Text>
+            <View style={styles.slotRow}>
+              {slotDefs.map((def) => {
+                const cardId = slots[def.key];
+                const card = cardId ? findHandCard(view, cardId) : null;
+                const active = activeSlot === def.key;
+                return (
+                  <Pressable
+                    key={def.key}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${def.label} 슬롯${card ? `, ${cardFace(card).name}` : ', 비어 있음'}`}
+                    onPress={() => handleSlotPress(def.key)}
+                    style={[styles.slotChip, active && styles.slotChipActive, card !== null && styles.slotChipFilled]}
+                  >
+                    <Text style={styles.slotRole} numberOfLines={1}>
+                      {def.label}
+                    </Text>
+                    <Text style={[styles.slotValue, card === null && styles.slotValueEmpty]} numberOfLines={1}>
+                      {card ? cardFace(card).name : '비어 있음'}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <Text style={styles.hintText}>4명 모두 제출할 때까지 동시에 공개·이동합니다.</Text>
+            <Button
+              label={isExchangeComplete(slots) ? '교환 제출' : `교환 제출 (${exchangeSelected.length}/3)`}
+              variant="gold"
+              disabled={!isExchangeComplete(slots)}
+              onPress={submitExchange}
+            />
+          </View>
+        );
+      }
+
+      case 'EXCHANGE_WAITING': {
+        const submitted = view.exchangeSubmitted.filter(Boolean).length;
+        return (
+          <View style={styles.panelBox}>
+            <Text style={styles.waitTitle}>다른 플레이어의 교환을 기다리는 중… ({submitted}/4)</Text>
+            <Text style={styles.waitDesc}>제출한 카드: {yourExchangeNames || '—'}</Text>
+          </View>
+        );
+      }
+
+      case 'SMALL_DECISION':
+        return (
+          <View style={styles.panelBox}>
+            <Text style={styles.promptTitle}>스몰 콜 하시겠습니까?</Text>
+            <Text style={styles.promptDesc}>첫 번째로 아웃하면 우리 팀 +100 · 실패하면 −100</Text>
+            <View style={styles.actionRow}>
+              <Button
+                label="스몰 콜!"
+                variant="gold"
+                style={styles.flex}
+                onPress={() => appController.sendAction({ type: 'decideSmallCall', call: true })}
+              />
+              <Button
+                label="안 함"
+                variant="secondary"
+                style={styles.flex}
+                onPress={() => appController.sendAction({ type: 'decideSmallCall', call: false })}
+              />
+            </View>
+          </View>
+        );
+
+      case 'SMALL_WAITING': {
+        const decided = view.smallDecided.filter(Boolean).length;
+        return (
+          <View style={styles.panelBox}>
+            <Text style={styles.waitTitle}>다른 플레이어의 스몰 콜 결정을 기다리는 중… ({decided}/4)</Text>
+            <Text style={styles.waitDesc}>모두 결정하면 참새를 가진 플레이어가 첫 트릭을 리드합니다.</Text>
+          </View>
+        );
+      }
+
+      case 'DRAGON_GIFT_DECISION':
+        return (
+          <View style={styles.panelBox}>
+            <Text style={styles.waitTitle}>🐉 용의 트릭을 양도할 상대를 선택하세요</Text>
+          </View>
+        );
+
+      case 'DRAGON_GIFT_WAITING':
+        return (
+          <View style={styles.panelBox}>
+            <Text style={styles.waitTitle}>용을 낸 플레이어가 양도 대상을 고르는 중…</Text>
+          </View>
+        );
+
+      case 'OUT':
+        return (
+          <View style={styles.panelBox}>
+            <Text style={styles.waitTitle}>카드를 모두 냈습니다 — 관전 중</Text>
+            <Text style={styles.waitDesc}>남은 플레이어가 라운드를 마치면 결과가 표시됩니다.</Text>
+          </View>
+        );
+
+      case 'ROUND_END':
+      case 'MATCH_END':
+        return null;
+
+      default: {
+        // PLAY 단계: YOUR_LEAD / YOUR_TURN / WAITING
+        const canBomb = view.legal.canPlayOutOfTurnBomb && legalPlays.length > 0;
+        return (
+          <View style={styles.panelBox}>
+            <View style={styles.playHeadRow}>
+              <Text style={[styles.turnText, isMyTurn && { color: colors.accentSoft }]} numberOfLines={1}>
+                {isMyTurn
+                  ? view.status === 'YOUR_LEAD'
+                    ? '🟢 내 리드 차례 — 낼 조합을 고르세요'
+                    : '🟢 내 차례 — 조합을 고르거나 패스하세요'
+                  : `⏳ ${names[view.turnSeat]}(${seatRelationLabel(you, view.turnSeat)}) 차례…`}
+              </Text>
+              {view.legal.canCallSmall ? (
+                <Button
+                  label="스몰 콜!"
+                  variant="gold"
+                  small
+                  onPress={() => appController.sendAction({ type: 'decideSmallCall', call: true })}
+                />
+              ) : null}
+            </View>
+
+            {view.legal.mustFulfillWish && view.wish ? (
+              <Text style={styles.wishWarn}>🌟 소원 {rankLabel(view.wish.rank)}를 포함해 내야 합니다 (패스 불가)</Text>
+            ) : null}
+
+            {selected.length > 0 ? (
+              <Text style={[styles.comboText, matchedPlay === null && { color: colors.dangerSoft }]}>
+                {matchedPlay
+                  ? `선택: ${comboLabel(matchedPlay.combo.type)}${matchedPlay.outOfTurnBomb ? ' · 오프턴 폭탄' : ''}${matchedPlay.canDeclareWish ? ' · 참새 → 소원 선택' : ''}`
+                  : '선택한 카드로 낼 수 있는 조합이 없습니다'}
+              </Text>
+            ) : null}
+
+            {!isMyTurn && canBomb && !matchedPlay ? (
+              <Text style={styles.hintText}>💥 오프턴 폭탄: 현재 트릭을 이기는 폭탄을 고르면 끼어들 수 있어요.</Text>
+            ) : null}
+
+            <View style={styles.actionRow}>
+              <Button
+                label="선택 해제"
+                variant="ghost"
+                small
+                disabled={selected.length === 0}
+                onPress={() => setSelected([])}
+              />
+              <View style={styles.flex} />
+              {isMyTurn && view.legal.canPass ? (
+                <Button label="패스" variant="secondary" small onPress={handlePass} style={styles.actionBtn} />
+              ) : null}
+              {matchedPlay ? (
+                <Button
+                  label={matchedPlay.outOfTurnBomb ? '폭탄!' : '내기'}
+                  variant={matchedPlay.outOfTurnBomb ? 'danger' : 'gold'}
+                  small
+                  onPress={handleSubmitPlay}
+                  style={styles.actionBtn}
+                />
+              ) : null}
+            </View>
+          </View>
+        );
+      }
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // 결과 오버레이
+  // -------------------------------------------------------------------------
+
+  const matchEndVisible = view.phase === 'MATCH_END';
+  const winnerTeam = view.matchWinner;
+  const outcome = winnerTeam === null ? '무승부' : winnerTeam === ourTeam ? '승리!' : '패배';
+  const outcomeColor = winnerTeam === null ? colors.textMuted : winnerTeam === ourTeam ? colors.gold : colors.rival;
+  const myMmr = finalize?.mmr.find((entry) => entry.seat === you) ?? null;
+
+  const mmrLine = (() => {
+    if (playMode === 'offline' || finalize?.practice) return '오프라인 연습 — 랭크·전적에 반영되지 않습니다.';
+    if (finalize?.ranked && myMmr && myMmr.before !== null && myMmr.after !== null && myMmr.delta !== null) {
+      const sign = myMmr.delta > 0 ? '+' : '';
+      const abandonedNote = myMmr.abandoned ? ' · 탈주 페널티 포함' : '';
+      return `MMR ${myMmr.before} → ${myMmr.after} (${sign}${myMmr.delta})${abandonedNote}`;
+    }
+    if (finalize && !finalize.ranked) return '일반전 · 친선 방 — MMR 변동 없음';
+    return finalize ? 'MMR 정보 없음' : '정산 결과를 기다리는 중…';
+  })();
+
+  return (
+    <View style={[styles.root, { paddingTop: insets.top }]}>
+      <ScoreHeader
+        view={view}
+        title={
+          playMode === 'offline'
+            ? '오프라인 연습 (AI 3명)'
+            : match.mode === 'ranked'
+              ? '랭크전'
+              : match.mode === 'casual'
+                ? '일반전'
+                : '친선 방'
+        }
+        connectionLabel={playMode === 'offline' ? 'AI 봇 3명' : connectionText(connection)}
+        connectionTone={playMode === 'offline' || connection === 'connected' ? 'ok' : connection === 'idle' ? 'muted' : 'warn'}
+        onLeave={() => setLeaveOpen(true)}
+        leaveLabel={playMode === 'offline' ? '연습 종료' : '나가기'}
+      />
+
+      <View style={styles.tableFelt}>
+        <View style={styles.topSeat}>
+          <SeatBadge {...badgeProps(topSeat)} />
+        </View>
+        <View style={styles.middleRow}>
+          <View style={styles.sideSeat}>
+            <SeatBadge {...badgeProps(leftSeat)} compact />
+          </View>
+          <TrickArea
+            view={view}
+            names={names}
+            bombDeadlineEpochMs={settings.effects ? (state.bombWindow?.deadlineEpochMs ?? null) : null}
+          />
+          <View style={styles.sideSeat}>
+            <SeatBadge {...badgeProps(rightSeat)} compact />
+          </View>
+        </View>
+        <View style={styles.bottomSeat}>
+          <SeatBadge {...badgeProps(you)} />
+        </View>
+      </View>
+
+      {state.timer ? (
+        <TurnTimerBar
+          deadlineEpochMs={state.timer.deadlineEpochMs}
+          totalMs={state.timer.remainingMs}
+          label={timerLabel}
+        />
+      ) : null}
+
+      <View style={styles.panel}>{renderActionPanel()}</View>
+
+      <View style={styles.handArea}>
+        <HandFan
+          view={view}
+          selectedIds={exchangeSelected}
+          playableIds={playableIds}
+          onCardPress={handleCardPress}
+          exchangeMode={exchangeMode}
+          slotLabels={slotLabels}
+          cardSize={width < 380 ? 'sm' : 'md'}
+          disabled={view.phase === 'ROUND_END' || view.phase === 'MATCH_END'}
+        />
+      </View>
+
+      {/* 소원 선택 */}
+      <WishModal visible={wishOpen && pendingPlay !== null} onSelect={handleWishSelect} onCancel={() => {
+        setWishOpen(false);
+        setPendingPlay(null);
+      }} />
+
+      {/* 용 트릭 양도 */}
+      <DragonGiftModal
+        visible={view.phase === 'DRAGON_GIFT' && view.legal.mustChooseDragonGift}
+        opponents={opponentSeats}
+        onSelect={(targetSeat) => appController.sendAction({ type: 'chooseDragonGift', targetSeat })}
+      />
+
+      {/* 라운드 종료 요약 */}
+      <ModalSheet
+        visible={view.phase === 'ROUND_END'}
+        title={`라운드 ${view.roundNumber} 종료`}
+        subtitle={roundResult?.doubleVictory ? '더블 승리! 같은 팀이 1·2등으로 아웃 — 200점 고정' : '점수 정산이 끝났습니다'}
+        footer={
+          <>
+            <Button label="홈으로" variant="ghost" small onPress={() => appController.leaveRoom()} />
+            <Button
+              label={canAdvanceEarly ? '다음 라운드' : '방장이 시작합니다'}
+              variant="gold"
+              disabled={!canAdvanceEarly}
+              style={styles.flex}
+              onPress={() => appController.beginNextRound()}
+            />
+          </>
+        }
+      >
+        {roundResult ? (
+          <View style={styles.summaryBox}>
+            <View style={styles.summaryRow}>
+              <Text style={styles.summaryLabel}>카드 점수</Text>
+              <Text style={styles.summaryValue}>
+                우리 {roundResult.cardPoints[ourTeam]} : {roundResult.cardPoints[theirTeam]} 상대
+              </Text>
+            </View>
+            <View style={styles.summaryRow}>
+              <Text style={styles.summaryLabel}>콜 보너스</Text>
+              <Text style={styles.summaryValue}>
+                우리 {roundResult.callPoints[ourTeam] >= 0 ? '+' : ''}
+                {roundResult.callPoints[ourTeam]} : {roundResult.callPoints[theirTeam] >= 0 ? '+' : ''}
+                {roundResult.callPoints[theirTeam]} 상대
+              </Text>
+            </View>
+            <View style={styles.summaryRow}>
+              <Text style={styles.summaryLabel}>라운드 변동</Text>
+              <Text style={[styles.summaryValue, { color: colors.goldSoft, fontWeight: '900' }]}>
+                우리 {roundResult.roundDelta[ourTeam] >= 0 ? '+' : ''}
+                {roundResult.roundDelta[ourTeam]} : {roundResult.roundDelta[theirTeam] >= 0 ? '+' : ''}
+                {roundResult.roundDelta[theirTeam]} 상대
+              </Text>
+            </View>
+            <View style={styles.summaryRow}>
+              <Text style={styles.summaryLabel}>누적 점수</Text>
+              <Text style={[styles.summaryValue, { fontWeight: '900' }]}>
+                우리 {roundResult.scoresAfter[ourTeam]} : {roundResult.scoresAfter[theirTeam]} 상대 (목표 {view.targetScore})
+              </Text>
+            </View>
+
+            {roundResult.callEvents.length > 0 ? (
+              <View style={styles.callEvents}>
+                {roundResult.callEvents.map((event) => (
+                  <Text key={`${event.seat}-${event.kind}`} style={styles.callEventText}>
+                    • {names[event.seat]}({seatRelationLabel(you, event.seat)}){' '}
+                    {event.kind === 'GRAND' ? '그랜드' : '스몰'} {event.success ? '성공' : '실패'}{' '}
+                    {event.points > 0 ? `+${event.points}` : `${event.points}`}
+                  </Text>
+                ))}
+              </View>
+            ) : null}
+
+            <Text style={styles.summarySmall}>
+              아웃 순서: {roundResult.finishOrder.map((seat) => `${names[seat]}(${seatRelationLabel(you, seat)})`).join(' → ') || '—'}
+            </Text>
+            {roundResult.tailSeat !== null ? (
+              <Text style={styles.summarySmall}>
+                꼴찌 {names[roundResult.tailSeat]}: 남은 손패 {roundResult.tailHandPoints}점 →{' '}
+                {teamRelation(you, roundResult.tailSeat) === 'opponent' ? '우리 팀' : '상대 팀'}, 모은 트릭{' '}
+                {roundResult.tailTrickPoints}점 → 첫 아웃 팀
+              </Text>
+            ) : null}
+            {playMode === 'network' ? (
+              <Text style={styles.summarySmall}>잠시 후 자동으로 다음 라운드가 시작됩니다. (약 6초)</Text>
+            ) : null}
+          </View>
+        ) : (
+          <Text style={styles.summarySmall}>라운드 결과를 불러오는 중…</Text>
+        )}
+      </ModalSheet>
+
+      {/* 매치 종료 결과 */}
+      <ModalSheet
+        visible={matchEndVisible}
+        title="매치 종료"
+        subtitle={playMode === 'offline' ? '오프라인 AI 연습 결과' : match.mode === 'ranked' ? '랭크전 정산' : '일반전 · 친선 방 결과'}
+        footer={
+          <Button
+            label="로비로 돌아가기"
+            variant="gold"
+            style={styles.flex}
+            onPress={() => appController.leaveRoom()}
+          />
+        }
+      >
+        <View style={styles.matchResultBox}>
+          <Text style={[styles.outcomeText, { color: outcomeColor }]}>{outcome}</Text>
+          <View style={styles.finalScoreRow}>
+            <View style={styles.finalScoreCell}>
+              <Text style={[styles.finalTeam, { color: colors.ally }]}>우리 팀</Text>
+              <Text style={styles.finalScore}>{view.scores[ourTeam]}</Text>
+            </View>
+            <Text style={styles.finalColon}>:</Text>
+            <View style={styles.finalScoreCell}>
+              <Text style={[styles.finalTeam, { color: colors.rival }]}>상대 팀</Text>
+              <Text style={styles.finalScore}>{view.scores[theirTeam]}</Text>
+            </View>
+          </View>
+          <Text style={styles.targetNote}>목표 {view.targetScore}점 · 총 {view.roundNumber}라운드</Text>
+          <View style={styles.mmrBox}>
+            <Text style={styles.mmrLabel}>MMR</Text>
+            <Text style={styles.mmrValue}>{mmrLine}</Text>
+          </View>
+          {finalize && finalize.ranked && finalize.mmr.length > 0 ? (
+            <View style={styles.mmrTable}>
+              {finalize.mmr.map((entry) => (
+                <Text key={entry.seat} style={styles.mmrRowText}>
+                  • {names[entry.seat]}({seatRelationLabel(you, entry.seat)}):{' '}
+                  {entry.before !== null && entry.after !== null
+                    ? `${entry.before} → ${entry.after} (${(entry.delta ?? 0) > 0 ? '+' : ''}${entry.delta ?? 0})`
+                    : '변동 없음 (봇/비참가)'}
+                </Text>
+              ))}
+            </View>
+          ) : null}
+        </View>
+      </ModalSheet>
+
+      {/* 나가기 확인 */}
+      <ModalSheet
+        visible={leaveOpen}
+        title={playMode === 'offline' ? '연습을 종료할까요?' : '게임에서 나갈까요?'}
+        subtitle={
+          playMode === 'offline'
+            ? '오프라인 연습을 끝내고 홈으로 돌아갑니다.'
+            : view.phase === 'ROUND_END' || view.phase === 'MATCH_END'
+              ? '게임이 끝난 상태입니다. 로비로 돌아갑니다.'
+              : '진행 중인 게임에서 나가면 탈주로 기록됩니다. 남은 자리는 AI 봇 대리로 게임을 마무리하며, 랭크전이면 탈주 페널티가 적용됩니다.'
+        }
+        dismissable
+        onClose={() => setLeaveOpen(false)}
+        footer={
+          <>
+            <Button label="계속하기" variant="secondary" style={styles.flex} onPress={() => setLeaveOpen(false)} />
+            <Button
+              label={playMode === 'offline' ? '연습 종료' : view.phase === 'ROUND_END' || view.phase === 'MATCH_END' ? '로비로' : '나가기 (탈주)'}
+              variant="danger"
+              style={styles.flex}
+              onPress={() => {
+                setLeaveOpen(false);
+                appController.leaveRoom();
+              }}
+            />
+          </>
+        }
+      >
+        <Text style={styles.hintText}>
+          {playMode === 'offline'
+            ? '연습 기록은 랭크·전적에 반영되지 않습니다.'
+            : '같은 기기(토큰)로 다시 접속하면 연결이 끊긴 경우에 한해 같은 좌석으로 복귀할 수 있습니다. 명시적으로 나가면 같은 좌석으로 돌아갈 수 없습니다.'}
+        </Text>
+      </ModalSheet>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    backgroundColor: colors.bg,
+  },
+  center: {
+    alignItems: 'center',
+    paddingHorizontal: spacing.lg,
+  },
+  loadingTitle: {
+    color: colors.text,
+    fontSize: font.lg,
+    fontWeight: '900',
+    textAlign: 'center',
+  },
+  loadingDesc: {
+    color: colors.textMuted,
+    fontSize: font.sm,
+    textAlign: 'center',
+    marginTop: spacing.xs,
+  },
+  tableFelt: {
+    flex: 1,
+    backgroundColor: colors.felt,
+    marginHorizontal: spacing.sm,
+    marginTop: spacing.xs,
+    borderRadius: radius.lg,
+    borderWidth: 1,
+    borderColor: colors.borderSoft,
+    paddingVertical: spacing.xs,
+  },
+  topSeat: {
+    alignItems: 'center',
+    paddingTop: spacing.xs,
+  },
+  middleRow: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'stretch',
+  },
+  sideSeat: {
+    justifyContent: 'center',
+    paddingHorizontal: 2,
+  },
+  bottomSeat: {
+    alignItems: 'center',
+    paddingBottom: spacing.xs,
+  },
+  panel: {
+    backgroundColor: colors.bgDeep,
+    borderTopWidth: 1,
+    borderTopColor: colors.borderSoft,
+    paddingHorizontal: spacing.sm,
+    paddingTop: spacing.xs,
+    paddingBottom: spacing.xs,
+  },
+  panelBox: {
+    gap: spacing.xs,
+  },
+  promptTitle: {
+    color: colors.text,
+    fontSize: font.sm,
+    fontWeight: '900',
+    textAlign: 'center',
+  },
+  promptDesc: {
+    color: colors.textMuted,
+    fontSize: font.xxs,
+    textAlign: 'center',
+  },
+  waitTitle: {
+    color: colors.text,
+    fontSize: font.sm,
+    fontWeight: '800',
+    textAlign: 'center',
+  },
+  waitDesc: {
+    color: colors.textMuted,
+    fontSize: font.xxs,
+    textAlign: 'center',
+  },
+  actionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    marginTop: 2,
+  },
+  actionBtn: {
+    minWidth: 84,
+  },
+  flex: {
+    flex: 1,
+  },
+  playHeadRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    justifyContent: 'space-between',
+  },
+  turnText: {
+    flex: 1,
+    color: colors.textMuted,
+    fontSize: font.xs,
+    fontWeight: '800',
+  },
+  wishWarn: {
+    color: colors.goldSoft,
+    fontSize: font.xs,
+    fontWeight: '800',
+    textAlign: 'center',
+  },
+  comboText: {
+    color: colors.accentSoft,
+    fontSize: font.xs,
+    fontWeight: '900',
+    textAlign: 'center',
+  },
+  hintText: {
+    color: colors.textDim,
+    fontSize: font.xxs,
+    textAlign: 'center',
+    lineHeight: 15,
+  },
+  slotRow: {
+    flexDirection: 'row',
+    gap: 5,
+  },
+  slotChip: {
+    flex: 1,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+    paddingHorizontal: 4,
+    paddingVertical: 5,
+    alignItems: 'center',
+    minHeight: 44,
+    justifyContent: 'center',
+  },
+  slotChipActive: {
+    borderColor: colors.gold,
+    backgroundColor: colors.selfSurface,
+  },
+  slotChipFilled: {
+    borderColor: colors.accent,
+  },
+  slotRole: {
+    color: colors.textMuted,
+    fontSize: font.xxs - 1,
+    fontWeight: '700',
+  },
+  slotValue: {
+    color: colors.goldSoft,
+    fontSize: font.xs,
+    fontWeight: '900',
+  },
+  slotValueEmpty: {
+    color: colors.textDim,
+    fontWeight: '600',
+  },
+  handArea: {
+    backgroundColor: colors.bg,
+  },
+  summaryBox: {
+    gap: spacing.xs + 2,
+  },
+  summaryRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: spacing.sm,
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radius.md,
+    paddingHorizontal: spacing.sm + 2,
+    paddingVertical: spacing.xs + 2,
+  },
+  summaryLabel: {
+    color: colors.textMuted,
+    fontSize: font.xs,
+    fontWeight: '700',
+  },
+  summaryValue: {
+    color: colors.text,
+    fontSize: font.xs,
+    fontWeight: '800',
+    textAlign: 'right',
+    flexShrink: 1,
+  },
+  callEvents: {
+    backgroundColor: colors.selfSurface,
+    borderRadius: radius.md,
+    paddingHorizontal: spacing.sm + 2,
+    paddingVertical: spacing.xs,
+    gap: 2,
+  },
+  callEventText: {
+    color: colors.goldSoft,
+    fontSize: font.xxs,
+    fontWeight: '700',
+  },
+  summarySmall: {
+    color: colors.textMuted,
+    fontSize: font.xxs,
+    lineHeight: 16,
+  },
+  matchResultBox: {
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  outcomeText: {
+    fontSize: font.huge,
+    fontWeight: '900',
+    letterSpacing: 2,
+  },
+  finalScoreRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.lg,
+  },
+  finalScoreCell: {
+    alignItems: 'center',
+  },
+  finalTeam: {
+    fontSize: font.xs,
+    fontWeight: '800',
+  },
+  finalScore: {
+    color: colors.text,
+    fontSize: font.xxl,
+    fontWeight: '900',
+    fontVariant: ['tabular-nums'],
+  },
+  finalColon: {
+    color: colors.textDim,
+    fontSize: font.xl,
+    fontWeight: '900',
+  },
+  targetNote: {
+    color: colors.textDim,
+    fontSize: font.xxs,
+  },
+  mmrBox: {
+    width: '100%',
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radius.md,
+    padding: spacing.sm + 2,
+    alignItems: 'center',
+    gap: 2,
+  },
+  mmrLabel: {
+    color: colors.textMuted,
+    fontSize: font.xxs,
+    fontWeight: '800',
+    letterSpacing: 1,
+  },
+  mmrValue: {
+    color: colors.goldSoft,
+    fontSize: font.sm,
+    fontWeight: '900',
+    textAlign: 'center',
+  },
+  mmrTable: {
+    width: '100%',
+    gap: 2,
+  },
+  mmrRowText: {
+    color: colors.textMuted,
+    fontSize: font.xxs,
+    lineHeight: 16,
+  },
+});

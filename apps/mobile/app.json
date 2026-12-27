@@ -1,0 +1,23 @@
+{
+  "expo": {
+    "name": "트릭포",
+    "slug": "trickfour",
+    "scheme": "trickfour",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "app.trickfour"
+    },
+    "android": {
+      "package": "app.trickfour",
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "single"
+    }
+  }
+}

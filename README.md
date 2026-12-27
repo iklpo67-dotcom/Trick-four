@@ -3,7 +3,7 @@
 > 4명이 2:2 팀을 이뤄 56장 덱으로 **1000점**을 먼저 달성하는 온라인 카드게임 — 지인·커뮤니티 무료 공개, 랜덤 매칭·랭크전 지원.
 
 **트릭포(TrickFour)** 는 Expo(React Native) 모바일 앱 + Node.js 실시간 서버 + Supabase 백엔드로 구성되는 프로젝트입니다.
-이 저장소는 **1단계(설계 문서 + 공유 TypeScript 게임 엔진 + 단위 테스트)** 와 **2단계(실시간 방·매칭·랭크 서버 + AI 봇 대리 + Supabase SQL 스키마)** 산출물을 포함합니다.
+이 저장소는 **1단계(설계 문서 + 공유 TypeScript 게임 엔진 + 단위 테스트)**, **2단계(실시간 방·매칭·랭크 서버 + AI 봇 대리 + Supabase SQL 스키마)**, **3단계(Expo 모바일 UI 프로토타입 + 오프라인 AI 연습 모드)** 산출물을 포함합니다.
 
 | 항목 | 값 |
 |---|---|
@@ -19,8 +19,9 @@
 
 - **1단계 완료**: 아키텍처 설계서, 확정 룰셋, 공유 게임 엔진(56장 덱 · 족보 · 점수 · 4인 상태 머신 · 뷰 필터링 · 팀 Elo), 단위 테스트 99개.
 - **2단계 완료**: `@trickfour/server` 실시간 서버(`ws` WebSocket) — 친선 방(초대 코드)·4인 룸, 랜덤 매칭 큐(일반전/랭크전·Elo 허용 폭·AI 봇 충원), 서버 권위 판정·좌석별 `PlayerView` 동기화, 턴 타이머·재접속 유예·AI 봇 대리·탈주 페널티, 멱등 Elo 정산, `/health`, Supabase PostgreSQL 스키마·RLS·계정 삭제 함수([`apps/server/README.md`](apps/server/README.md)). 엔진에 합법 수 열거 `getLegalPlays` 와 휴리스틱 봇 `chooseBotAction` 추가.
-- **테스트 상태**: `npm test` — 엔진 117개 + 서버 50개 = **167개 테스트 전부 통과** (`npm run typecheck` · `npm run build` 포함).
-- **다음 단계**: 3단계 Expo 모바일 UI → 스토어 출시(4단계: 시즌·관전 등).
+- **3단계 완료(UI 프로토타입)**: `@trickfour/mobile` Expo(React Native) 앱 — 홈/로비(게스트 세션·MMR/티어 요약), 매칭 대기(순서·경과·봇 충원 옵션), 친선 방 대기실(6자리 초대 코드·4좌석·봇/준비/시작), 게임 테이블(좌석 배지·트릭 영역·손패/합법 수 힌트·턴 타이머·교환/콜/소원/용 양도·라운드/매치 결과), 랭킹/전적(리더보드), 설정(서버 주소·진동/효과·룰 요약·계정 삭제 안내). 서버 없이 **1인 + AI 3명 오프라인 연습**을 바로 플레이하며, `@trickfour/server` WebSocket에 연결해 친선 방·랜덤 매칭도 동작([`apps/mobile/README.md`](apps/mobile/README.md)).
+- **테스트 상태**: `npm test` — 엔진 117개 + 서버 50개 + 모바일 74개 = **241개 테스트 전부 통과** (`npm run typecheck` · `npm run build` 포함, Expo 웹 번들 스모크 검증 완료).
+- **다음 단계**: 4단계 — Supabase 실연결·계정 삭제 서버 연동, 아이콘/스플래시/스토어 빌드(EAS), 배포·스토어 심사.
 
 ---
 
@@ -29,7 +30,7 @@
 ```
 .
 ├── README.md
-├── package.json                 # npm workspaces (packages/*, apps/server)
+├── package.json                 # npm workspaces (packages/*, apps/server, apps/mobile)
 ├── tsconfig.base.json
 ├── .gitignore
 ├── docs/
@@ -52,7 +53,7 @@
 │       └── test/                # Vitest 단위 테스트
 └── apps/
     ├── server/                  # @trickfour/server — 2단계 구현 완료 (README·sql/.env.example 포함)
-    └── mobile/README.md         # 3단계: Expo 앱 스캐폴딩 계획
+    └── mobile/                  # @trickfour/mobile — 3단계 Expo 모바일 UI 프로토타입 (src/·test/·README.md)
 ```
 
 ---
@@ -65,16 +66,19 @@
 # 저장소 루트에서
 npm install          # 워크스페이스 의존성 설치 (엔진·서버)
 
-npm run typecheck    # tsc --noEmit (game-engine + apps/server)
-npm test             # Vitest 전체 실행 (엔진 117 + 서버 50 = 167 tests)
+npm run typecheck    # tsc --noEmit (game-engine + apps/server + apps/mobile)
+npm test             # Vitest 전체 실행 (엔진 117 + 서버 50 + 모바일 74 = 241 tests)
 npm run build        # game-engine 빌드 → apps/server 빌드
 npm run dev:server   # 서버 빌드 후 기동 (기본 http://0.0.0.0:2567, /health)
+npm run dev:mobile   # Expo 모바일 앱 개발 서버 (별도 터미널; 오프라인 연습은 서버 없이도 가능)
 ```
 
 - 엔진만 실행하려면: `cd packages/game-engine && npx vitest run`
 - 서버만 실행/테스트: `npm run test --workspace @trickfour/server` · `npm run typecheck --workspace @trickfour/server` · `npm run build --workspace @trickfour/server`
+- 모바일만 테스트/타입체크: `npm run test --workspace @trickfour/mobile` · `npm run typecheck --workspace @trickfour/mobile` · 웹 번들 스모크 `npm run export:mobile:web`
 - 테스트 감시 모드: `npm run test:watch --workspace @trickfour/game-engine`
 - 서버 상세(프로토콜·환경변수·SQL·3단계 확인사항): [`apps/server/README.md`](apps/server/README.md)
+- 모바일 상세(화면·서버 주소 설정·오프라인 연습·검증 결과·4단계 제안): [`apps/mobile/README.md`](apps/mobile/README.md)
 
 ---
 
@@ -164,8 +168,8 @@ const viewForSeat0 = getPlayerView(state, 0);
 |---|---|---|
 | **1단계** | 설계 문서 + 공유 게임 엔진 + 단위 테스트 + 공개 저장소 초기 커밋 | ✅ 완료 |
 | **2단계** | 실시간 매칭·랭크 서버 — `ws` WebSocket 룸(친선 초대 코드·랜덤 매칭), Supabase Auth JWT 어댑터, 멱등 Elo 정산, 턴 타이머·재접속·AI 봇 대리·탈주 페널티, 매칭 큐(허용 폭·봇 충원), PostgreSQL 스키마·RLS·계정 삭제 SQL, 실소켓 통합 테스트 | ✅ 완료 ([`apps/server/README.md`](apps/server/README.md)) |
-| **3단계** | Expo 모바일 UI — 테이블/애니메이션, 로그인, 전적·리더보드, 프로필, 약관·개인정보처리방침·계정 삭제, EAS 빌드, 스토어 심사 제출 | ⏳ 예정 ([`apps/mobile/README.md`](apps/mobile/README.md)) |
-| **4단계** | 출시 후 운영 — 시즌 보상, 관전/리플레이, 친구·파티, 고급 봇, 다국어 | 🔜 |
+| **3단계** | Expo 모바일 UI 프로토타입 — 홈/매칭/친선 방/게임 테이블/랭킹/설정, 오프라인 AI 연습, WebSocket 클라이언트, 자체 문양 테마, 자동 검증(모바일 74 테스트·웹 번들) | ✅ 프로토타입 완료 ([`apps/mobile/README.md`](apps/mobile/README.md)) |
+| **4단계** | 배포·실 DB·스토어 준비 — Supabase Auth/실 DB 연결·계정 삭제 서버 연동, 아이콘/스플래시/아트·사운드, EAS 빌드·스토어 심사; 출시 후 시즌·관전/리플레이·친구·고급 봇·다국어 | 🔜 |
 
 ---
 

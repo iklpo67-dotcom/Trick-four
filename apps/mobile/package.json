@@ -1,0 +1,40 @@
+{
+  "name": "@trickfour/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "description": "트릭포 (TrickFour) Expo(React Native) 모바일 앱 UI 프로토타입 — 온라인 대전 + 오프라인 AI 연습 (3단계)",
+  "main": "index.ts",
+  "scripts": {
+    "start": "expo start",
+    "android": "expo start --android",
+    "ios": "expo start --ios",
+    "web": "expo start --web",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "export:web": "expo export --platform web --output-dir dist-web --max-workers 1"
+  },
+  "dependencies": {
+    "@expo/metro-runtime": "~58.0.19",
+    "@trickfour/game-engine": "*",
+    "expo": "~58.1.5",
+    "expo-clipboard": "~58.0.4",
+    "expo-secure-store": "~58.0.4",
+    "expo-status-bar": "~58.0.6",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "react-native": "0.88.2",
+    "react-native-safe-area-context": "~5.11.1",
+    "react-native-web": "~0.21.4"
+  },
+  "devDependencies": {
+    "@trickfour/server": "*",
+    "@types/react": "~19.3.0",
+    "@types/react-dom": "~19.3.0",
+    "typescript": "~6.0.3",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
