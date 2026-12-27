@@ -17,9 +17,11 @@ import {
   applyPostseasonModifiers as engineApplyPostseasonModifiers,
   buildLeagueDetail,
   buildPostseasonView,
+  checkInPostseasonSet as engineCheckInPostseasonSet,
   completeLeague as engineCompleteLeague,
   createLeagueState,
   draftPick as engineDraftPick,
+  drawPostseasonBenefit as engineDrawPostseasonBenefit,
   expireLeagueIfNeeded,
   joinLeague as engineJoinLeague,
   leaveLeague as engineLeaveLeague,
@@ -31,6 +33,7 @@ import {
   sanitizeClanName,
   sanitizeOneLine,
   setCaptains as engineSetCaptains,
+  setPostseasonSchedule as engineSetPostseasonSchedule,
   startAutoLeagueMatch as engineStartAutoLeagueMatch,
   startDraft as engineStartDraft,
   startPostseason as engineStartPostseason,
@@ -1062,7 +1065,7 @@ export class ClanService {
   private postseasonView(db: ClanSnapshot, league: LeagueState, viewer: SessionUser | null): PostseasonView {
     const ps = this.postseasonOf(db, league.id);
     const viewerRole = viewer ? this.roleOf(db, league.clanId, viewer.userId) : null;
-    return buildPostseasonView(league, ps, { viewerId: viewer?.userId ?? null, viewerRole });
+    return buildPostseasonView(league, ps, { viewerId: viewer?.userId ?? null, viewerRole, now: this.nowIso() });
   }
 
   /** 포스트시즌 시작 (클랜 관리자) — 정규 순위 기반 시리즈·자동 포맷·베네핏/패널티 초안 생성 */
@@ -1146,8 +1149,83 @@ export class ClanService {
           adjustmentB: input.adjustmentB,
           lateMinutes: input.lateMinutes,
           lateTeamId: input.lateTeamId,
+          actualStartedAt: input.actualStartedAt,
           note: input.note,
         },
+        actor.userId,
+        this.nowIso(),
+      );
+      return this.postseasonView(db, league, actor);
+    });
+  }
+
+  /** 포스트시즌 시리즈/세트 예정 시각 설정·수정 (클랜 관리자) */
+  setPostseasonSchedule(
+    actor: SessionUser,
+    leagueId: string,
+    seriesId: string,
+    input: Record<string, unknown>,
+  ): PostseasonView {
+    return this.mutate((db) => {
+      const league = this.requireLeague(db, leagueId);
+      this.requireManager(db, league.clanId, actor.userId);
+      const ps = this.requirePostseason(db, leagueId);
+      engineSetPostseasonSchedule(
+        league,
+        ps,
+        seriesId,
+        { scheduledAt: input.scheduledAt, setNumber: input.setNumber },
+        actor.userId,
+        this.nowIso(),
+        { canManage: true },
+      );
+      return this.postseasonView(db, league, actor);
+    });
+  }
+
+  /** 세트 체크인 시각 기록 — 해당 조 소속 조장/멤버 또는 클랜 관리자 */
+  checkInPostseasonSet(
+    actor: SessionUser,
+    leagueId: string,
+    seriesId: string,
+    setNumber: unknown,
+    input: Record<string, unknown>,
+  ): PostseasonView {
+    return this.mutate((db) => {
+      const league = this.requireLeague(db, leagueId);
+      const role = this.roleOf(db, league.clanId, actor.userId);
+      if (!role) throw new ClanError(403, 'NOT_CLAN_MEMBER', '이 클랜의 클랜원만 체크인할 수 있습니다.');
+      const ps = this.requirePostseason(db, leagueId);
+      engineCheckInPostseasonSet(
+        league,
+        ps,
+        seriesId,
+        setNumber,
+        { teamId: input.teamId, checkedInAt: input.checkedInAt },
+        actor.userId,
+        this.nowIso(),
+        { canManage: role === 'leader' || role === 'officer' },
+      );
+      return this.postseasonView(db, league, actor);
+    });
+  }
+
+  /** 베네핏/패널티 세트 추첨 — 사다리타기/핀볼 시드 결과 저장 (클랜 관리자) */
+  drawPostseasonBenefit(
+    actor: SessionUser,
+    leagueId: string,
+    seriesId: string,
+    input: Record<string, unknown>,
+  ): PostseasonView {
+    return this.mutate((db) => {
+      const league = this.requireLeague(db, leagueId);
+      this.requireManager(db, league.clanId, actor.userId);
+      const ps = this.requirePostseason(db, leagueId);
+      engineDrawPostseasonBenefit(
+        league,
+        ps,
+        seriesId,
+        { method: input.method, seed: input.seed },
         actor.userId,
         this.nowIso(),
       );

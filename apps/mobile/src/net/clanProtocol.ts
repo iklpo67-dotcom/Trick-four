@@ -21,8 +21,12 @@ import type {
   MaxGamesMode,
   PartnerLimitMode,
   PlayerPointsRow,
+  PostseasonAutoLateSource,
+  PostseasonBenefitDraw,
+  PostseasonDrawMethod,
   PostseasonEligibilityRow,
   PostseasonFormat,
+  PostseasonLatePreview,
   PostseasonLineupSetView,
   PostseasonLineupView,
   PostseasonModifiers,
@@ -31,6 +35,7 @@ import type {
   PostseasonSetResult,
   PostseasonSetView,
   PostseasonStatus,
+  PostseasonTeamLateView,
   PostseasonTeamModifier,
   PostseasonView,
   StandingRow,
@@ -52,8 +57,12 @@ export type {
   MaxGamesMode,
   PartnerLimitMode,
   PlayerPointsRow,
+  PostseasonAutoLateSource,
+  PostseasonBenefitDraw,
+  PostseasonDrawMethod,
   PostseasonEligibilityRow,
   PostseasonFormat,
+  PostseasonLatePreview,
   PostseasonLineupSetView,
   PostseasonLineupView,
   PostseasonModifiers,
@@ -62,6 +71,7 @@ export type {
   PostseasonSetResult,
   PostseasonSetView,
   PostseasonStatus,
+  PostseasonTeamLateView,
   PostseasonTeamModifier,
   PostseasonView,
   StandingRow,
@@ -302,7 +312,28 @@ export interface RecordPostseasonSetRequest {
   adjustmentB?: number;
   lateMinutes?: number | null;
   lateTeamId?: string | null;
+  /** 실제 세트 시작 시각(ISO/KST) — 수동 지각값이 없을 때 자동 계산에 쓰인다 */
+  actualStartedAt?: string | null;
   note?: string;
+}
+
+export interface SetPostseasonScheduleRequest {
+  /** ISO 8601 또는 KST 로컬 시각 문자열('2026-12-28 20:00'). null 이면 일정 해제 */
+  scheduledAt: string | null;
+  /** 생략 시 시리즈 기본 예정 시각, 지정 시 해당 세트만 */
+  setNumber?: number;
+}
+
+export interface CheckInPostseasonSetRequest {
+  teamId: string;
+  /** 생략 시 서버 현재 시각 */
+  checkedInAt?: string;
+}
+
+export interface DrawPostseasonBenefitRequest {
+  method: PostseasonDrawMethod;
+  /** 생략 시 서버가 무작위 시드를 생성해 결과와 함께 저장 */
+  seed?: string;
 }
 
 export interface PostseasonModifierTeamPatch {

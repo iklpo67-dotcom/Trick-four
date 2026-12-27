@@ -23,6 +23,7 @@ vi.mock('react-native-safe-area-context', () => ({
 }));
 
 import { BottomNav } from '../src/components/BottomNav';
+import { BenefitDrawModal } from '../src/components/BenefitDrawModal';
 import { ClanScreen } from '../src/screens/ClanScreen';
 import { LeagueScreen } from '../src/screens/LeagueScreen';
 import { appController } from '../src/state/appController';
@@ -359,5 +360,247 @@ describe('LeagueScreen 7단계 — 🔥 포스트시즌 (엔트리·스코어보
     expect(html).toContain('포스트시즌 결승 · 결승');
     expect(html).toContain('🏆 시리즈 우승: 길현(나) 팀');
     expect(html).toContain('길현(나) 팀 3 : 0 배선장인 팀 (커스텀 5판 3선)');
+  });
+});
+
+describe('LeagueScreen · BenefitDrawModal — 일정·체크인·자동지각 · 블라인드 엔트리 · 사다리/핀볼 추첨 UI', () => {
+  async function completeDemoLeague() {
+    appController.startClanDemo();
+    const leagueId = appController.store.getState().clan.detail!.leagues[0]!.id;
+    await appController.openLeague(leagueId);
+    await appController.setLeagueCaptain(DEMO_ME_ID, true);
+    await appController.setLeagueCaptain('demo-m2', true);
+    await appController.setLeagueCaptain('demo-m3', true);
+    await appController.startLeagueDraft();
+    let league = appController.store.getState().clan.league!;
+    let guard = 0;
+    while (league.status === 'DRAFTING') {
+      await appController.draftLeaguePick(league.draft.pool[0]!.userId);
+      league = appController.store.getState().clan.league!;
+      guard += 1;
+      if (guard > 20) throw new Error('draft runaway');
+    }
+    const slotOf = new Map(league.teams.map((team) => [team.id, team.slot]));
+    for (const match of league.matches) {
+      const aWins = (slotOf.get(match.teamAId) ?? 0) < (slotOf.get(match.teamBId) ?? 0);
+      await appController.recordLeagueMatchResult(match.id, aWins ? 100 : 60, aWins ? 60 : 100);
+    }
+    return appController.store.getState().clan.league!;
+  }
+
+  it('⏰ 예정 시각(미정→설정) · 체크인 · 자동 지각 배지 · 결과 모달 미리보기가 렌더된다', async () => {
+    const league = await completeDemoLeague();
+    const [, team1, team2] = league.teams;
+    expect(await appController.startPostseason({ minGamesForPostseason: 0 })).toBe(true);
+    const semi = appController.store.getState().clan.postseason!.series[0]!;
+
+    // 시작 직후: 예정 시각 미정 + 일정 설정 버튼 + 지각 미리보기 '일정 미설정'
+    let html = renderToStaticMarkup(<LeagueScreen />);
+    expect(html).toContain('⏰ 예정 시각: 미정');
+    expect(html).toContain('일정 설정');
+    expect(html).toContain('⏱ 일정 미설정');
+    expect(html).toContain('체크인 전');
+
+    // KST 일정 설정 (시리즈 전체) → 예정 시각·체크인 대기 배지
+    expect(await appController.setPostseasonSchedule(semi.id, { scheduledAt: '2026-12-28 20:00' })).toBe(true);
+    html = renderToStaticMarkup(<LeagueScreen />);
+    expect(html).toContain('⏰ 예정 시각: 2026-12-28 20:00 (KST)');
+    expect(html).toContain('⏰ 2026-12-28 20:00 (KST)');
+    expect(html).toContain('체크인 대기');
+
+    // 팀 A(불꽃전기 팀) 7분 지각 체크인 → 지각 배지·체크인 시각·미리보기 라벨
+    expect(
+      await appController.checkInPostseasonSet(semi.id, 1, {
+        teamId: team1!.id,
+        checkedInAt: '2026-12-28T11:07:00.000Z',
+      }),
+    ).toBe(true);
+    html = renderToStaticMarkup(<LeagueScreen />);
+    expect(html).toContain('⏱ 지각 7분 (-100점)');
+    expect(html).toContain('체크인 — 불꽃전기 팀: 20:07');
+    expect(html).toContain('배선장인 팀: —');
+    expect(html).toContain('불꽃전기 팀: 지각 7분 (-100점) · 배선장인 팀: 체크인 전');
+
+    // 팀 B 정시 체크인 → 미리보기·결과 입력 후 배지 유지
+    expect(
+      await appController.checkInPostseasonSet(semi.id, 1, {
+        teamId: team2!.id,
+        checkedInAt: '2026-12-28T11:00:00.000Z',
+      }),
+    ).toBe(true);
+    html = renderToStaticMarkup(<LeagueScreen />);
+    expect(html).toContain('배선장인 팀: 정상');
+    expect(html).toContain('불꽃전기 팀: 지각 7분 (-100점) · 배선장인 팀: 정상');
+
+    // 결과 입력(자동 지각) → 세트 카드에 자동 판정·체크인 시각 표시
+    expect(await appController.recordPostseasonSetResult(semi.id, 1, { scoreA: 100, scoreB: 90 })).toBe(true);
+    html = renderToStaticMarkup(<LeagueScreen />);
+    expect(html).toContain('⏱ 지각 7분 (-100점) · 불꽃전기 팀');
+    expect(html).toContain('0 : 90');
+    expect(html).toContain('원점수 100 : 90');
+    expect(html).toContain('배선장인 팀 승');
+
+    // 준결승 종료(팀 B 3승) → 결승(길현(나) 팀 = 내 조)에서 '우리 팀 체크인' 버튼
+    await appController.recordPostseasonSetResult(semi.id, 2, { scoreA: 10, scoreB: 1000 });
+    await appController.recordPostseasonSetResult(semi.id, 3, { scoreA: 10, scoreB: 1000 });
+    html = renderToStaticMarkup(<LeagueScreen />);
+    expect(html).toContain('우리 팀 체크인');
+
+    const final = appController.store.getState().clan.postseason!.series[1]!;
+    expect(final.teamAId).toBe(league.teams[0]!.id);
+    expect(await appController.checkInPostseasonSet(final.id, 1, { teamId: final.teamAId })).toBe(true);
+    html = renderToStaticMarkup(<LeagueScreen />);
+    expect(html).toContain('✅ 우리 팀 체크인');
+  });
+
+  it('🔒 블라인드 엔트리 배지(상대 제출 대기 / 마스킹) → 양 팀 제출 시 ✨ 동시 공개 완료! 와 양 팀 명단', async () => {
+    const league = await completeDemoLeague();
+    const [, team1, team2] = league.teams;
+    expect(await appController.startPostseason({ minGamesForPostseason: 0 })).toBe(true);
+    const semi = appController.store.getState().clan.postseason!.series[0]!;
+
+    // 한 팀만 제출 → 본인(관리자)에게는 보이지만 '상대 제출 대기 중' 배지
+    expect(
+      await appController.submitPostseasonLineup(semi.id, {
+        teamId: team1!.id,
+        sets: [{ setNumber: 1, playerIds: [team1!.members[0]!.userId, team1!.members[1]!.userId] }],
+      }),
+    ).toBe(true);
+    let html = renderToStaticMarkup(<LeagueScreen />);
+    expect(html).toContain('🔒 상대 제출 대기 중 — 양 팀 제출 시 동시 공개');
+    expect(html).not.toContain('✨ 동시 공개 완료!');
+    expect(html).toContain('엔트리 제출됨');
+
+    // 상대 조회자에게 마스킹된 응답 상태를 화면에 반영 → 🔒 제출 완료 배지 + 명단 숨김
+    const current = appController.store.getState().clan.postseason!;
+    const maskedView = {
+      ...current,
+      series: current.series.map((series) =>
+        series.id === semi.id
+          ? {
+              ...series,
+              isRevealed: false,
+              revealedAt: null,
+              lineups: series.lineups.map((lineup) =>
+                lineup.teamId === team1!.id
+                  ? {
+                      ...lineup,
+                      submitted: true,
+                      hidden: true,
+                      isRevealed: false,
+                      sets: [],
+                      acePlayerIds: [],
+                      acePlayerNames: [],
+                      duplicatePlayers: [],
+                      warnings: [],
+                      submittedBy: null,
+                      submittedByName: null,
+                    }
+                  : lineup,
+              ),
+            }
+          : series,
+      ),
+    };
+    const state = appController.store.getState();
+    appController.store.setState({ ...state, clan: { ...state.clan, postseason: maskedView } });
+    html = renderToStaticMarkup(<LeagueScreen />);
+    expect(html).toContain('🔒 제출 완료 (양 팀 제출 시 동시 공개)');
+    expect(html).toContain('상대 팀이 제출하면 양 팀 엔트리가 동시에 공개됩니다');
+    expect(html).not.toContain('불꽃전기:');
+
+    // 양 팀 모두 제출 → ✨ 동시 공개 완료! + 양 팀 세트별 매치업 공개
+    expect(
+      await appController.submitPostseasonLineup(semi.id, {
+        teamId: team2!.id,
+        sets: [{ setNumber: 1, playerIds: [team2!.members[0]!.userId, team2!.members[1]!.userId] }],
+      }),
+    ).toBe(true);
+    html = renderToStaticMarkup(<LeagueScreen />);
+    expect(html).toContain('✨ 동시 공개 완료!');
+    expect(html).toContain(`세트 1: ${team1!.members[0]!.nickname} + ${team1!.members[1]!.nickname}`);
+    expect(html).toContain(`세트 1: ${team2!.members[0]!.nickname} + ${team2!.members[1]!.nickname}`);
+    expect(html).not.toContain('🔒 제출 완료 (양 팀 제출 시 동시 공개)');
+  });
+
+  it('🪜🎰 사다리/핀볼 추첨: 모달(탭·시드·애니메이션 보드·당첨 세트·결과 확정 적용·다시 보기)과 카드 요약이 렌더된다', async () => {
+    const league = await completeDemoLeague();
+    expect(await appController.startPostseason({ minGamesForPostseason: 0 })).toBe(true);
+    const semi = appController.store.getState().clan.postseason!.series[0]!;
+
+    // 추첨 전 모달: 탭·시드 입력·추첨 시작 버튼
+    let postseason = appController.store.getState().clan.postseason!;
+    let html = renderToStaticMarkup(
+      <BenefitDrawModal
+        visible
+        onClose={() => undefined}
+        series={postseason.series[0]!}
+        modifiers={{ ...postseason.modifiers!, draw: null }}
+        onDraw={() => undefined}
+        onApply={() => undefined}
+      />,
+    );
+    expect(html).toContain('🎲 베네핏/패널티 세트 추첨');
+    expect(html).toContain('🪜 사다리타기');
+    expect(html).toContain('🎰 핀볼 추첨');
+    expect(html).toContain('추첨 시드');
+    expect(html).toContain('추첨 시작');
+
+    // 사다리타기 추첨 → LeagueScreen 카드에 요약·버튼
+    expect(await appController.drawPostseasonBenefit(semi.id, { method: 'ladder', seed: 'ui-seed' })).toBe(true);
+    html = renderToStaticMarkup(<LeagueScreen />);
+    expect(html).toContain('🪜🎰 추첨 결과 보기');
+    expect(html).toContain('🎲 추첨: 🪜 사다리타기 · 시드 ui-seed');
+    expect(html).not.toContain('🪜🎰 사다리/핀볼 추첨');
+
+    // 사다리타기 결과 모달 (progress=1 정적 상태): 보드·경로·당첨 세트·결정 버튼
+    postseason = appController.store.getState().clan.postseason!;
+    const ladderDraw = postseason.modifiers!.draw!;
+    html = renderToStaticMarkup(
+      <BenefitDrawModal
+        visible
+        onClose={() => undefined}
+        series={postseason.series[0]!}
+        modifiers={postseason.modifiers!}
+        onDraw={() => undefined}
+        onApply={() => undefined}
+      />,
+    );
+    expect(html).toContain('🪜 사다리타기 결과');
+    expect(html).toContain('시드 ui-seed');
+    expect(html).toContain('가로줄 사용 · 당첨 세트');
+    expect(html).toContain('✅ 결과 확정 적용');
+    expect(html).toContain('🔁 추첨 결과 다시 보기');
+    expect(html).toContain('🪜/🎰 다시 추첨');
+    expect(html).toContain('+100점 베네핏 세트');
+    expect(html).toContain('-100점 패널티 세트');
+    const benefitTeam = ladderDraw.teams.find((team) => team.rank === 1)!;
+    expect(html).toContain(`${benefitTeam.benefitSetNumbers[0]}세트`);
+    expect(html).not.toContain('🎰 핀볼 추첨 결과');
+
+    // 핀볼 추첨 → 결과 모달: 핀 보드·경로·당첨 세트
+    expect(await appController.drawPostseasonBenefit(semi.id, { method: 'pinball', seed: 'ui-pin-seed' })).toBe(true);
+    postseason = appController.store.getState().clan.postseason!;
+    html = renderToStaticMarkup(
+      <BenefitDrawModal
+        visible
+        onClose={() => undefined}
+        series={postseason.series[0]!}
+        modifiers={postseason.modifiers!}
+        onDraw={() => undefined}
+        onApply={() => undefined}
+      />,
+    );
+    expect(html).toContain('🎰 핀볼 추첨 결과');
+    expect(html).toContain('시드 ui-pin-seed');
+    expect(html).toContain('핀 ');
+    expect(html).toContain('당첨 세트');
+    expect(html).not.toContain('🪜 사다리타기 결과');
+
+    // 결과 확정 적용 → modifiers.applied true, 카드에 '확인·수정' 표시
+    expect(await appController.applyPostseasonModifiers(semi.id, { applied: true })).toBe(true);
+    html = renderToStaticMarkup(<LeagueScreen />);
+    expect(html).toContain('적용됨 — 세트 결과에 베네핏/패널티가 자동 반영됩니다.');
+    expect(html).toContain('확인·수정');
   });
 });

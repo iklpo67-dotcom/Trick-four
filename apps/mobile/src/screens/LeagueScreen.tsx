@@ -3,6 +3,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, 
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { BottomNav } from '../components/BottomNav';
+import { BenefitDrawModal } from '../components/BenefitDrawModal';
 import { Button } from '../components/Button';
 import { LeagueRuleEditor } from '../components/LeagueRuleEditor';
 import { ModalSheet } from '../components/ModalSheet';
@@ -11,8 +12,10 @@ import type {
   LeagueMatchInfo,
   LeagueRules,
   LeagueTeamInfo,
+  PostseasonLatePreview,
   PostseasonModifiers,
   PostseasonSeriesView,
+  PostseasonSetView,
   PostseasonTeamModifier,
   PostseasonView,
 } from '@trickfour/game-engine';
@@ -1247,11 +1250,52 @@ interface PostseasonSetTarget {
   teamBName: string;
   scoreA: string;
   scoreB: string;
-  late: 'none' | '5' | '15';
+  late: 'auto' | 'none' | '5' | '15';
   lateTeamId: string | null;
+  autoLate: PostseasonLatePreview;
   adjustmentA: number;
   adjustmentB: number;
   note: string;
+}
+
+type LateBadgeTone = 'normal' | 'penalty' | 'forfeit' | 'idle';
+
+function lateToneOf(preview: PostseasonLatePreview): LateBadgeTone {
+  if (preview.forfeit) return 'forfeit';
+  if (preview.adjustment !== 0 || preview.label.includes('-100')) return 'penalty';
+  if (preview.label === '일정 미설정' || preview.label === '체크인 대기' || preview.label === '지각 없음') return 'idle';
+  return 'normal';
+}
+
+const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
+
+/** ISO 시각 → KST 'YYYY-MM-DD HH:mm' */
+function formatKstDateTime(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return null;
+  const kst = new Date(ms + KST_OFFSET_MS);
+  const yyyy = kst.getUTCFullYear();
+  const mm = String(kst.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(kst.getUTCDate()).padStart(2, '0');
+  const hh = String(kst.getUTCHours()).padStart(2, '0');
+  const mi = String(kst.getUTCMinutes()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd} ${hh}:${mi}`;
+}
+
+function formatKstClock(iso: string | null | undefined): string {
+  const full = formatKstDateTime(iso);
+  return full ? full.slice(11) : '—';
+}
+
+function kstDatePart(iso: string | null | undefined): string {
+  const full = formatKstDateTime(iso);
+  return full ? full.slice(0, 10) : '';
+}
+
+function kstTimePart(iso: string | null | undefined): string {
+  const full = formatKstDateTime(iso);
+  return full ? full.slice(11, 16) : '';
 }
 
 interface ModifierTeamDraft {
@@ -1316,6 +1360,20 @@ function PostseasonPanel({
   const [acePicks, setAcePicks] = useState<string[]>([]);
 
   const [setTarget, setSetTarget] = useState<PostseasonSetTarget | null>(null);
+
+  const [scheduleTarget, setScheduleTarget] = useState<{
+    seriesId: string;
+    seriesLabel: string;
+    teamAName: string;
+    teamBName: string;
+    maxSets: number;
+    hasAceMatch: boolean;
+    target: 'series' | number;
+  } | null>(null);
+  const [scheduleDate, setScheduleDate] = useState('');
+  const [scheduleTime, setScheduleTime] = useState('');
+
+  const [drawOpen, setDrawOpen] = useState(false);
 
   const [modOpen, setModOpen] = useState(false);
   const [modDrafts, setModDrafts] = useState<Record<string, ModifierTeamDraft>>({});
@@ -1423,12 +1481,15 @@ function PostseasonPanel({
   };
 
   const openSetTarget = (series: PostseasonSeriesView, set: PostseasonSeriesView['sets'][number]) => {
-    const late: 'none' | '5' | '15' =
-      set.lateMinutes !== null && set.lateMinutes >= 15
-        ? '15'
-        : set.lateMinutes !== null && set.lateMinutes >= 5
-          ? '5'
-          : 'none';
+    let late: PostseasonSetTarget['late'];
+    if (set.status === 'completed') {
+      if (set.autoLateSource === 'checkin' || set.lateMinutes === null) late = 'auto';
+      else if (set.lateMinutes >= 15) late = '15';
+      else if (set.lateMinutes >= 5) late = '5';
+      else late = 'none';
+    } else {
+      late = set.scheduledAt ? 'auto' : 'none';
+    }
     setSetTarget({
       seriesId: series.id,
       setNumber: set.setNumber,
@@ -1441,6 +1502,7 @@ function PostseasonPanel({
       scoreB: set.scoreB !== null ? String(set.scoreB) : '',
       late,
       lateTeamId: set.lateTeamId ?? series.teamAId,
+      autoLate: set.latePreview,
       adjustmentA: set.adjustmentA,
       adjustmentB: set.adjustmentB,
       note: set.note,
@@ -1462,20 +1524,72 @@ function PostseasonPanel({
       appController.showNotice('두 조 점수를 0 이상의 정수로 입력하세요.', 'error');
       return;
     }
-    const lateMinutes = setTarget.late === 'none' ? null : Number(setTarget.late);
+    // auto = lateMinutes 생략 → 서버가 체크인/실제 시작 시각 + 예정 시각으로 자동 계산
+    // none = 0(수동 고정, 지각 없음) / 5·15 = 수동 지정
+    const latePayload: { lateMinutes?: number; lateTeamId?: string } = {};
+    if (setTarget.late === 'none') {
+      latePayload.lateMinutes = 0;
+    } else if (setTarget.late === '5' || setTarget.late === '15') {
+      latePayload.lateMinutes = Number(setTarget.late);
+      latePayload.lateTeamId = setTarget.lateTeamId ?? setTarget.teamAId;
+    }
     const ok = await run(`set:${setTarget.seriesId}:${setTarget.setNumber}`, () =>
       appController.recordPostseasonSetResult(setTarget.seriesId, setTarget.setNumber, {
         scoreA,
         scoreB,
         adjustmentA: setTarget.adjustmentA,
         adjustmentB: setTarget.adjustmentB,
-        ...(lateMinutes !== null && lateMinutes > 0
-          ? { lateMinutes, lateTeamId: setTarget.lateTeamId ?? setTarget.teamAId }
-          : {}),
+        ...latePayload,
         ...(setTarget.note.trim().length > 0 ? { note: setTarget.note.trim() } : {}),
       }),
     );
     if (ok) setSetTarget(null);
+  };
+
+  const openSchedule = (series: PostseasonSeriesView, target: 'series' | number) => {
+    const sourceIso =
+      target === 'series'
+        ? series.scheduledAt
+        : (series.sets.find((entry) => entry.setNumber === target)?.ownScheduledAt ?? null);
+    setScheduleDate(kstDatePart(sourceIso));
+    setScheduleTime(kstTimePart(sourceIso));
+    setScheduleTarget({
+      seriesId: series.id,
+      seriesLabel: `${series.title} · ${series.teamAName} vs ${series.teamBName}`,
+      teamAName: series.teamAName,
+      teamBName: series.teamBName,
+      maxSets: series.maxSets,
+      hasAceMatch: series.hasAceMatch,
+      target,
+    });
+  };
+
+  const submitSchedule = async () => {
+    if (!scheduleTarget) return;
+    const date = scheduleDate.trim();
+    const time = scheduleTime.trim();
+    let scheduledAt: string | null = null;
+    if (date.length > 0 || time.length > 0) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time)) {
+        appController.showNotice('날짜는 YYYY-MM-DD, 시각은 HH:mm 형식으로 입력하세요. (예: 2026-12-28 / 20:00)', 'error');
+        return;
+      }
+      scheduledAt = `${date} ${time}`;
+    }
+    const ok = await run(`postseason:schedule:${scheduleTarget.seriesId}`, () =>
+      appController.setPostseasonSchedule(scheduleTarget.seriesId, {
+        scheduledAt,
+        ...(scheduleTarget.target === 'series' ? {} : { setNumber: scheduleTarget.target }),
+      }),
+    );
+    if (ok) setScheduleTarget(null);
+  };
+
+  const checkInSet = async (series: PostseasonSeriesView, set: PostseasonSetView) => {
+    if (!myTeamId) return;
+    await run(`checkin:${series.id}:${set.setNumber}`, () =>
+      appController.checkInPostseasonSet(series.id, set.setNumber, { teamId: myTeamId }),
+    );
   };
 
   const openModifiers = () => {
@@ -1613,6 +1727,25 @@ function PostseasonPanel({
                   {series.teamARank}위 {series.teamAName} vs {series.teamBRank}위 {series.teamBName} · 선승 {series.winsRequired}
                   {series.hasAceMatch ? ` · 에결 있음 (정규 ${series.regularSets}세트 + 에결)` : ''}
                 </Text>
+                <View style={styles.scheduleRow}>
+                  <Text style={styles.scheduleText}>
+                    ⏰ 예정 시각: {series.scheduledAt ? `${formatKstDateTime(series.scheduledAt)} (KST)` : '미정'}
+                  </Text>
+                  {canManage && series.status !== 'COMPLETED' ? (
+                    <Button
+                      label="일정 설정"
+                      variant="secondary"
+                      small
+                      disabled={busy !== null}
+                      onPress={() => openSchedule(series, 'series')}
+                    />
+                  ) : null}
+                </View>
+                {series.isRevealed ? (
+                  <View style={styles.revealedBadge}>
+                    <Text style={styles.revealedBadgeText}>✨ 동시 공개 완료!</Text>
+                  </View>
+                ) : null}
                 {series.winnerTeamName ? (
                   <Text style={styles.matchWinner}>🏆 시리즈 우승: {series.winnerTeamName}</Text>
                 ) : series.acePending ? (
@@ -1623,6 +1756,9 @@ function PostseasonPanel({
                 {series.sets.map((set) => {
                   const aNames = set.teamAPlayers.length > 0 ? set.teamAPlayers.map((p) => p.nickname).join(' + ') : '엔트리 미제출';
                   const bNames = set.teamBPlayers.length > 0 ? set.teamBPlayers.map((p) => p.nickname).join(' + ') : '엔트리 미제출';
+                  const lateTone = lateToneOf(set.latePreview);
+                  const mySide = myTeamId === series.teamAId ? 'A' : myTeamId === series.teamBId ? 'B' : null;
+                  const myCheckInAt = mySide === 'A' ? set.teamACheckInAt : mySide === 'B' ? set.teamBCheckInAt : null;
                   const adjustments: string[] = [];
                   if (set.adjustmentA !== 0) adjustments.push(`${series.teamAName} 보정 ${set.adjustmentA > 0 ? '+' : ''}${set.adjustmentA}`);
                   if (set.adjustmentB !== 0) adjustments.push(`${series.teamBName} 보정 ${set.adjustmentB > 0 ? '+' : ''}${set.adjustmentB}`);
@@ -1650,9 +1786,56 @@ function PostseasonPanel({
                           {set.label}
                           {set.isAceMatch ? ' (에이스 결정전)' : ''}
                         </Text>
+                        <Text style={styles.setScheduleLine}>
+                          ⏰ {set.scheduledAt ? `${formatKstDateTime(set.scheduledAt)} (KST)` : '미정'}
+                          {set.ownScheduledAt ? ' · 세트 지정' : ''}
+                        </Text>
                         <Text style={styles.setBreakdown}>
                           {series.teamAName}: {aNames} · {series.teamBName}: {bNames}
                         </Text>
+                        <Text style={styles.setBreakdown}>
+                          체크인 — {series.teamAName}: {set.teamACheckInAt ? formatKstClock(set.teamACheckInAt) : '—'} ·{' '}
+                          {series.teamBName}: {set.teamBCheckInAt ? formatKstClock(set.teamBCheckInAt) : '—'}
+                        </Text>
+                        <View style={styles.lateBadgeRow}>
+                          <View
+                            style={[
+                              styles.lateBadge,
+                              lateTone === 'normal' && styles.lateBadgeNormal,
+                              lateTone === 'penalty' && styles.lateBadgePenalty,
+                              lateTone === 'forfeit' && styles.lateBadgeForfeit,
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.lateBadgeText,
+                                lateTone === 'normal' && { color: colors.accent },
+                                lateTone === 'penalty' && { color: colors.warning },
+                                lateTone === 'forfeit' && { color: colors.dangerSoft },
+                              ]}
+                            >
+                              ⏱ {set.latePreview.label}
+                              {set.latePreview.lateTeamName ? ` · ${set.latePreview.lateTeamName}` : ''}
+                              {set.latePreview.provisional ? ' (잠정)' : ''}
+                            </Text>
+                          </View>
+                        </View>
+                        <Text style={styles.setBreakdown}>
+                          {series.teamAName}: {set.lateTeamA.label} · {series.teamBName}: {set.lateTeamB.label}
+                        </Text>
+                        {mySide ? (
+                          myCheckInAt ? (
+                            <Text style={styles.checkedInText}>✅ 우리 팀 체크인 {formatKstClock(myCheckInAt)}</Text>
+                          ) : set.status === 'completed' || series.status === 'COMPLETED' ? null : (
+                            <Button
+                              label={busy === `checkin:${series.id}:${set.setNumber}` ? '체크인 중…' : '우리 팀 체크인'}
+                              variant="primary"
+                              small
+                              disabled={busy !== null}
+                              onPress={() => void checkInSet(series, set)}
+                            />
+                          )
+                        ) : null}
                         {set.status === 'completed' ? (
                           <>
                             <Text style={styles.setScore}>
@@ -1692,7 +1875,12 @@ function PostseasonPanel({
                     <View style={styles.sectionHeadInline}>
                       <Text style={styles.lineupTitle}>
                         {lineup.teamName}
-                        {lineup.teamId === myTeamId ? ' (내 조)' : ''} · {lineup.submitted ? '엔트리 제출됨' : '엔트리 미제출'}
+                        {lineup.teamId === myTeamId ? ' (내 조)' : ''} ·{' '}
+                        {lineup.hidden
+                          ? '🔒 제출 완료 (양 팀 제출 시 동시 공개)'
+                          : lineup.submitted
+                            ? '엔트리 제출됨'
+                            : '엔트리 미제출'}
                       </Text>
                       {lineup.canSubmit ? (
                         <Button
@@ -1704,7 +1892,11 @@ function PostseasonPanel({
                         />
                       ) : null}
                     </View>
-                    {lineup.submitted ? (
+                    {lineup.hidden ? (
+                      <Text style={styles.finePrint}>
+                        🔒 상대 팀이 제출하면 양 팀 엔트리가 동시에 공개됩니다. 공개 전까지 선수 명단은 서버에서 마스킹됩니다.
+                      </Text>
+                    ) : lineup.submitted ? (
                       <>
                         {lineup.sets.map((set) => (
                           <Text key={set.setNumber} style={[styles.setBreakdown, !set.eligible && { color: colors.warning }]}>
@@ -1716,6 +1908,9 @@ function PostseasonPanel({
                           <Text style={styles.setBreakdown}>
                             에결 멤버: {lineup.acePlayerNames.length > 0 ? lineup.acePlayerNames.join(' + ') : '미지정'}
                           </Text>
+                        ) : null}
+                        {!lineup.isRevealed ? (
+                          <Text style={styles.finePrint}>🔒 상대 제출 대기 중 — 양 팀 제출 시 동시 공개</Text>
                         ) : null}
                         <Text style={styles.finePrint}>
                           제출: {lineup.submittedByName ?? '조장'}
@@ -1770,13 +1965,22 @@ function PostseasonPanel({
           <View style={styles.sectionHeadInline}>
             <Text style={styles.sectionTitle}>🎁 순위별 베네핏/패널티</Text>
             {canManage ? (
-              <Button
-                label={postseason.modifiers.applied ? '확인·수정' : '확인·적용'}
-                variant="secondary"
-                small
-                disabled={busy !== null}
-                onPress={openModifiers}
-              />
+              <View style={styles.inlineButtons}>
+                <Button
+                  label={postseason.modifiers.draw ? '🪜🎰 추첨 결과 보기' : '🪜🎰 사다리/핀볼 추첨'}
+                  variant="gold"
+                  small
+                  disabled={busy !== null}
+                  onPress={() => setDrawOpen(true)}
+                />
+                <Button
+                  label={postseason.modifiers.applied ? '확인·수정' : '확인·적용'}
+                  variant="secondary"
+                  small
+                  disabled={busy !== null}
+                  onPress={openModifiers}
+                />
+              </View>
             ) : null}
           </View>
           <Text style={styles.finePrint}>
@@ -1784,6 +1988,13 @@ function PostseasonPanel({
               ? '적용됨 — 세트 결과에 베네핏/패널티가 자동 반영됩니다.'
               : '자동 초안 — 클랜 관리자가 확인·수정 후 적용하면 세트 결과에 반영됩니다.'}
           </Text>
+          {postseason.modifiers.draw ? (
+            <Text style={styles.drawSummary}>
+              🎲 추첨: {postseason.modifiers.draw.method === 'ladder' ? '🪜 사다리타기' : '🎰 핀볼 추첨'} · 시드{' '}
+              {postseason.modifiers.draw.seed}
+              {postseason.modifiers.draw.drawnAt ? ` · ${formatKstDateTime(postseason.modifiers.draw.drawnAt)}` : ''}
+            </Text>
+          ) : null}
           {[...postseason.modifiers.teams]
             .sort((a, b) => a.rank - b.rank)
             .map((team) => (
@@ -2021,10 +2232,21 @@ function PostseasonPanel({
             />
 
             <Text style={styles.fieldLabel}>지각 판정</Text>
+            <View style={styles.autoLateBox}>
+              <Text style={styles.autoLateTitle}>
+                ⏱ 자동 지각 미리보기: {setTarget.autoLate.label}
+                {setTarget.autoLate.lateTeamName ? ` · ${setTarget.autoLate.lateTeamName}` : ''}
+              </Text>
+              <Text style={styles.finePrint}>
+                {setTarget.teamAName}: {setTarget.autoLate.teamA.label} · {setTarget.teamBName}: {setTarget.autoLate.teamB.label}
+                {setTarget.autoLate.provisional ? ' (예정 시각 경과 — 잠정)' : ''}
+              </Text>
+            </View>
             <View style={styles.chipRow}>
               {(
                 [
-                  ['none', '없음'],
+                  ['auto', '자동 계산 (체크인 기준)'],
+                  ['none', '지각 없음'],
                   ['5', '5분 지각 -100점'],
                   ['15', '15분 지각 탈주패'],
                 ] as const
@@ -2040,7 +2262,7 @@ function PostseasonPanel({
                 </Pressable>
               ))}
             </View>
-            {setTarget.late !== 'none' ? (
+            {setTarget.late === '5' || setTarget.late === '15' ? (
               <>
                 <Text style={styles.fieldLabel}>지각한 조</Text>
                 <View style={styles.chipRow}>
@@ -2060,6 +2282,12 @@ function PostseasonPanel({
                   ))}
                 </View>
               </>
+            ) : null}
+            {setTarget.late === 'auto' ? (
+              <Text style={styles.finePrint}>
+                예정 시각과 체크인/실제 시작 시각을 기준으로 자동 계산합니다. 체크인 기록이 없으면 지각 없음으로 기록됩니다.
+                수동 지정 시 관리자 입력값이 우선합니다.
+              </Text>
             ) : null}
 
             <Text style={styles.fieldLabel}>베네핏/패널티 보정 (±100점)</Text>
@@ -2209,6 +2437,120 @@ function PostseasonPanel({
           accessibilityLabel="베네핏 패널티 공지 메모"
         />
       </ModalSheet>
+
+      <ModalSheet
+        visible={scheduleTarget !== null}
+        title="포스트시즌 일정 설정"
+        subtitle={scheduleTarget?.seriesLabel}
+        dismissable
+        onClose={() => setScheduleTarget(null)}
+        footer={
+          <>
+            <Button label="취소" variant="ghost" small onPress={() => setScheduleTarget(null)} />
+            <Button
+              label={busy?.startsWith('postseason:schedule:') ? '저장 중…' : '일정 저장'}
+              variant="gold"
+              small
+              loading={busy?.startsWith('postseason:schedule:') ?? false}
+              onPress={() => void submitSchedule()}
+            />
+          </>
+        }
+      >
+        {scheduleTarget ? (
+          <>
+            <Text style={styles.fieldLabel}>적용 대상</Text>
+            <View style={styles.chipRow}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityState={{ selected: scheduleTarget.target === 'series' }}
+                onPress={() => {
+                  const series = postseason.series.find((entry) => entry.id === scheduleTarget.seriesId);
+                  setScheduleDate(kstDatePart(series?.scheduledAt ?? null));
+                  setScheduleTime(kstTimePart(series?.scheduledAt ?? null));
+                  setScheduleTarget((prev) => (prev ? { ...prev, target: 'series' } : prev));
+                }}
+                style={[styles.chip, scheduleTarget.target === 'series' && styles.chipActive]}
+              >
+                <Text style={[styles.chipText, scheduleTarget.target === 'series' && styles.chipTextActive]}>
+                  시리즈 전체 (기본)
+                </Text>
+              </Pressable>
+              {Array.from({ length: scheduleTarget.maxSets }, (_, index) => index + 1).map((setNumber) => {
+                const active = scheduleTarget.target === setNumber;
+                const isAce = scheduleTarget.hasAceMatch && setNumber === scheduleTarget.maxSets;
+                return (
+                  <Pressable
+                    key={setNumber}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                    onPress={() => {
+                      const series = postseason.series.find((entry) => entry.id === scheduleTarget.seriesId);
+                      const set = series?.sets.find((entry) => entry.setNumber === setNumber);
+                      setScheduleDate(kstDatePart(set?.ownScheduledAt ?? null));
+                      setScheduleTime(kstTimePart(set?.ownScheduledAt ?? null));
+                      setScheduleTarget((prev) => (prev ? { ...prev, target: setNumber } : prev));
+                    }}
+                    style={[styles.chip, active && styles.chipActive]}
+                  >
+                    <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                      {isAce ? `에결 (${setNumber}세트)` : `${setNumber}세트`}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <Text style={styles.fieldLabel}>날짜 (KST)</Text>
+            <TextInput
+              value={scheduleDate}
+              onChangeText={(text) => setScheduleDate(text.replace(/[^0-9-]/g, '').slice(0, 10))}
+              placeholder="예: 2026-12-28"
+              placeholderTextColor={colors.textDim}
+              style={styles.input}
+              accessibilityLabel="포스트시즌 예정 날짜"
+            />
+            <Text style={styles.fieldLabel}>시각 (KST, 24시간제)</Text>
+            <TextInput
+              value={scheduleTime}
+              onChangeText={(text) => setScheduleTime(text.replace(/[^0-9:]/g, '').slice(0, 5))}
+              placeholder="예: 20:00"
+              placeholderTextColor={colors.textDim}
+              style={styles.input}
+              accessibilityLabel="포스트시즌 예정 시각"
+            />
+            <Text style={styles.finePrint}>
+              기준 시간대는 KST(한국 표준시)입니다. 시리즈 전체로 저장하면 개별 세트 일정이 없는 세트에 적용됩니다.
+              날짜와 시각을 모두 비우고 저장하면 일정이 해제됩니다.
+            </Text>
+          </>
+        ) : null}
+      </ModalSheet>
+
+      {postseason.modifiers ? (
+        <BenefitDrawModal
+          visible={drawOpen}
+          onClose={() => setDrawOpen(false)}
+          series={postseason.series[0] ?? null}
+          modifiers={postseason.modifiers}
+          busy={busy === 'postseason:draw' || busy === 'postseason:modifiers'}
+          onDraw={async (method, seed) => {
+            const series = postseason.series[0];
+            if (!series) return false;
+            const ok = await run('postseason:draw', () =>
+              appController.drawPostseasonBenefit(series.id, { method, ...(seed ? { seed } : {}) }),
+            );
+            return ok === true;
+          }}
+          onApply={async () => {
+            const series = postseason.series[0];
+            if (!series) return false;
+            const ok = await run('postseason:modifiers', () =>
+              appController.applyPostseasonModifiers(series.id, { applied: true }),
+            );
+            return ok === true;
+          }}
+        />
+      ) : null}
     </>
   );
 }
@@ -2716,6 +3058,92 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
     fontSize: font.xxs,
     lineHeight: 16,
+  },
+  scheduleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  scheduleText: {
+    flex: 1,
+    color: colors.goldSoft,
+    fontSize: font.xs,
+    fontWeight: '800',
+  },
+  revealedBadge: {
+    alignSelf: 'flex-start',
+    borderWidth: 1,
+    borderColor: colors.accent,
+    backgroundColor: colors.feltLight,
+    borderRadius: radius.pill,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 2,
+  },
+  revealedBadgeText: {
+    color: colors.accentSoft,
+    fontSize: font.xxs,
+    fontWeight: '900',
+  },
+  setScheduleLine: {
+    color: colors.textMuted,
+    fontSize: font.xxs,
+    fontWeight: '700',
+  },
+  lateBadgeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.xs,
+  },
+  lateBadge: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radius.pill,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 2,
+  },
+  lateBadgeNormal: {
+    borderColor: colors.accent,
+  },
+  lateBadgePenalty: {
+    borderColor: colors.warning,
+  },
+  lateBadgeForfeit: {
+    borderColor: colors.danger,
+  },
+  lateBadgeText: {
+    color: colors.textMuted,
+    fontSize: font.xxs,
+    fontWeight: '900',
+  },
+  checkedInText: {
+    color: colors.accentSoft,
+    fontSize: font.xxs,
+    fontWeight: '800',
+  },
+  inlineButtons: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.xs,
+    justifyContent: 'flex-end',
+  },
+  drawSummary: {
+    color: colors.goldSoft,
+    fontSize: font.xxs,
+    fontWeight: '800',
+  },
+  autoLateBox: {
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.borderSoft,
+    padding: spacing.sm,
+    marginBottom: spacing.xs,
+  },
+  autoLateTitle: {
+    color: colors.goldSoft,
+    fontSize: font.xs,
+    fontWeight: '900',
   },
   setRow: {
     flexDirection: 'row',

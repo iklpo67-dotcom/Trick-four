@@ -833,3 +833,322 @@ describe('7단계 포스트시즌 JSON 파일 영속화', () => {
     expect(persisted.modifiers!.teams).toHaveLength(2);
   });
 });
+
+describe('포스트시즌 API — 일정·체크인·자동 지각 · 블라인드 엔트리 · 사다리/핀볼 추첨', () => {
+  it('관리자만 일정 설정, 팀원 체크인 → 자동 지각(5분 -100 / 15분 탈주패)이 세트 결과에 반영되고 수동 우선한다', async () => {
+    await startServer();
+    const { leader, officer, members, clan } = await setupClan(8);
+    const all = [leader, officer, ...members];
+    const captains = [members[0]!, members[3]!];
+    const league = await createAndCompleteLeague(leader, clan.id, all, captains, 2, '일정 체크인 리그');
+    const ps = await startPostseason(leader, league.id, { minGamesForPostseason: 0 });
+    const series = ps.series[0]!;
+    const teamA = league.teams[0]!;
+    const teamB = league.teams[1]!;
+    const idsB = teamB.members.map((m) => m.userId);
+    const byId = new Map(all.map((g) => [g.userId, g]));
+    const captainA = byId.get(teamA.captainId)!;
+    const captainB = byId.get(teamB.captainId)!;
+    const plainB = byId.get(
+      idsB.find((id) => id !== teamB.captainId && id !== leader.userId && id !== officer.userId)!,
+    )!;
+    const scheduleUrl = `/leagues/${league.id}/postseason/${series.id}/schedule`;
+    const resultUrl = (n: number) => `/leagues/${league.id}/postseason/${series.id}/sets/${n}/result`;
+    const checkinUrl = (n: number) => `/leagues/${league.id}/postseason/${series.id}/sets/${n}/checkin`;
+
+    // 비관리자(조장) 일정 설정 → 403 (관리자 아님)
+    const forbidden = await api<{ error: string }>('POST', scheduleUrl, captainA.token, { scheduledAt: '2026-12-28 20:00' });
+    expect(forbidden.status).toBe(403);
+    expect(forbidden.body.error).toBe('NOT_CLAN_MANAGER');
+
+    // 관리자(부클랜장)가 KST 로컬 시각으로 시리즈 일정 설정 → UTC ISO 로 저장
+    const scheduled = await api<{ postseason: PostseasonView }>('POST', scheduleUrl, officer.token, {
+      scheduledAt: '2026-12-28 20:00',
+    });
+    expect(scheduled.status).toBe(200);
+    let seriesView = scheduled.body.postseason.series[0]!;
+    expect(seriesView.scheduledAt).toBe('2026-12-28T11:00:00.000Z');
+    expect(seriesView.sets[0]).toMatchObject({ scheduledAt: '2026-12-28T11:00:00.000Z', ownScheduledAt: null });
+    expect(seriesView.sets[0]!.latePreview.label).toBe('체크인 대기');
+
+    // 특정 세트(2세트) 예정 시각 별도 지정
+    const setScheduled = await api<{ postseason: PostseasonView }>('POST', scheduleUrl, leader.token, {
+      scheduledAt: '2026-12-29 19:30',
+      setNumber: 2,
+    });
+    expect(setScheduled.status).toBe(200);
+    seriesView = setScheduled.body.postseason.series[0]!;
+    expect(seriesView.sets[1]).toMatchObject({
+      scheduledAt: '2026-12-29T10:30:00.000Z',
+      ownScheduledAt: '2026-12-29T10:30:00.000Z',
+    });
+    expect(seriesView.sets[0]!.scheduledAt).toBe('2026-12-28T11:00:00.000Z');
+
+    // 잘못된 시각/세트 번호
+    const badTime = await api<{ error: string }>('POST', scheduleUrl, leader.token, { scheduledAt: 'nope' });
+    expect(badTime.status).toBe(400);
+    expect(badTime.body.error).toBe('INVALID_INPUT');
+    const badSet = await api<{ error: string }>('POST', scheduleUrl, leader.token, { scheduledAt: '2026-12-28 20:00', setNumber: 9 });
+    expect(badSet.status).toBe(409);
+    expect(badSet.body.error).toBe('INVALID_SET_NUMBER');
+
+    // 상대 조 조원이 팀 A 체크인 시도 → 403
+    const wrongTeam = await api<{ error: string }>('POST', checkinUrl(1), plainB.token, {
+      teamId: teamA.id,
+      checkedInAt: '2026-12-28T11:07:00.000Z',
+    });
+    expect(wrongTeam.status).toBe(403);
+    expect(wrongTeam.body.error).toBe('FORBIDDEN');
+
+    // 팀 A 조장이 7분 늦게 체크인 → 미리보기 '지각 7분 (-100점)'
+    const checkA = await api<{ postseason: PostseasonView }>('POST', checkinUrl(1), captainA.token, {
+      teamId: teamA.id,
+      checkedInAt: '2026-12-28T11:07:00.000Z',
+    });
+    expect(checkA.status).toBe(200);
+    let set1 = checkA.body.postseason.series[0]!.sets[0]!;
+    expect(set1).toMatchObject({ teamACheckInAt: '2026-12-28T11:07:00.000Z', teamBCheckInAt: null });
+    expect(set1.latePreview).toMatchObject({ label: '지각 7분 (-100점)', lateTeamId: teamA.id, adjustment: -100 });
+    expect(set1.lateTeamA).toMatchObject({ lateMinutes: 7, verdict: 'penalty', adjustment: -100 });
+    expect(set1.lateTeamB).toMatchObject({ lateMinutes: null, verdict: null, label: '체크인 전' });
+
+    // 팀 B 일반 멤버가 정시 체크인 → actualStartedAt = 더 늦은 체크인 시각
+    const checkB = await api<{ postseason: PostseasonView }>('POST', checkinUrl(1), plainB.token, {
+      teamId: teamB.id,
+      checkedInAt: '2026-12-28T11:00:00.000Z',
+    });
+    expect(checkB.status).toBe(200);
+    set1 = checkB.body.postseason.series[0]!.sets[0]!;
+    expect(set1.actualStartedAt).toBe('2026-12-28T11:07:00.000Z');
+    expect(set1.lateTeamB).toMatchObject({ lateMinutes: 0, verdict: 'normal', label: '정상' });
+
+    // 결과 입력(수동 지각값 없음) → 자동 계산: 팀 A 7분 지각 -100점
+    const auto7 = await api<{ postseason: PostseasonView }>('POST', resultUrl(1), leader.token, { scoreA: 100, scoreB: 90 });
+    expect(auto7.status).toBe(200);
+    set1 = auto7.body.postseason.series[0]!.sets[0]!;
+    expect(set1).toMatchObject({
+      autoLateSource: 'checkin',
+      lateMinutes: 7,
+      lateTeamId: teamA.id,
+      lateAdjustment: -100,
+      lateForfeit: false,
+      effectiveScoreA: 0,
+      effectiveScoreB: 90,
+      winnerTeamId: teamB.id,
+    });
+    expect(set1.latePreview.label).toBe('지각 7분 (-100점)');
+
+    // 세트 2: 팀 B가 18분 늦게 체크인 → 자동 탈주패 (점수와 무관하게 팀 A 승)
+    const checkA2 = await api<{ postseason: PostseasonView }>('POST', checkinUrl(2), captainA.token, {
+      teamId: teamA.id,
+      checkedInAt: '2026-12-29T10:30:00.000Z',
+    });
+    expect(checkA2.status).toBe(200);
+    const checkB2 = await api<{ postseason: PostseasonView }>('POST', checkinUrl(2), captainB.token, {
+      teamId: teamB.id,
+      checkedInAt: '2026-12-29T10:48:00.000Z',
+    });
+    expect(checkB2.status).toBe(200);
+    expect(checkB2.body.postseason.series[0]!.sets[1]!.latePreview).toMatchObject({
+      label: '지각 18분 (탈주패)',
+      forfeit: true,
+      lateTeamId: teamB.id,
+    });
+    const auto18 = await api<{ postseason: PostseasonView }>('POST', resultUrl(2), leader.token, { scoreA: 40, scoreB: 200 });
+    expect(auto18.status).toBe(200);
+    expect(auto18.body.postseason.series[0]!.sets[1]).toMatchObject({
+      autoLateSource: 'checkin',
+      lateMinutes: 18,
+      lateTeamId: teamB.id,
+      lateForfeit: true,
+      winnerTeamId: teamA.id,
+    });
+
+    // 세트 3: 수동 lateMinutes 가 있으면 체크인이 없어도 수동 우선 (autoLateSource = manual)
+    const manual = await api<{ postseason: PostseasonView }>('POST', resultUrl(3), leader.token, {
+      scoreA: 100,
+      scoreB: 100,
+      lateMinutes: 5,
+      lateTeamId: teamA.id,
+    });
+    expect(manual.status).toBe(200);
+    expect(manual.body.postseason.series[0]!.sets[2]).toMatchObject({
+      autoLateSource: 'manual',
+      lateMinutes: 5,
+      lateTeamId: teamA.id,
+      lateAdjustment: -100,
+      effectiveScoreA: 0,
+      effectiveScoreB: 100,
+      winnerTeamId: teamB.id,
+    });
+
+    // 없는 세트 체크인 → 404 SET_NOT_FOUND, 로그인 없음 → 401
+    const missingSet = await api<{ error: string }>('POST', checkinUrl(9), captainA.token, { teamId: teamA.id });
+    expect(missingSet.status).toBe(404);
+    expect(missingSet.body.error).toBe('SET_NOT_FOUND');
+    const anon = await api<{ error: string }>('POST', checkinUrl(4), null, { teamId: teamA.id });
+    expect(anon.status).toBe(401);
+  });
+
+  it('블라인드 엔트리: 한 팀만 제출하면 상대 조회자 응답에서 선수 명단이 마스킹되고, 양 팀 제출 시 동시 공개된다', async () => {
+    await startServer();
+    const { leader, members, clan } = await setupClan(8);
+    const all = [leader, ...members];
+    const captains = [leader, members[3]!];
+    const league = await createAndCompleteLeague(leader, clan.id, all, captains, 2, '블라인드 리그');
+    const ps = await startPostseason(leader, league.id, { minGamesForPostseason: 0 });
+    const series = ps.series[0]!;
+    const teamA = league.teams[0]!;
+    const teamB = league.teams[1]!;
+    const idsA = teamA.members.map((m) => m.userId);
+    const idsB = teamB.members.map((m) => m.userId);
+    const byId = new Map(all.map((g) => [g.userId, g]));
+    const captainA = byId.get(teamA.captainId)!;
+    const captainB = byId.get(teamB.captainId)!;
+    const plainB = byId.get(
+      idsB.find((id) => id !== teamB.captainId && id !== leader.userId)!,
+    )!;
+    const viewUrl = `/leagues/${league.id}/postseason`;
+    const lineupUrl = `/leagues/${league.id}/postseason/${series.id}/lineup`;
+
+    // 팀 A 조장만 제출
+    const submitA = await api<{ postseason: PostseasonView }>('POST', lineupUrl, captainA.token, {
+      teamId: teamA.id,
+      sets: [{ setNumber: 1, playerIds: [idsA[0], idsA[1]] }],
+    });
+    expect(submitA.status).toBe(200);
+    expect(submitA.body.postseason.series[0]!.isRevealed).toBe(false);
+    expect(submitA.body.postseason.series[0]!.lineups.find((l) => l.teamId === teamA.id)).toMatchObject({
+      submitted: true,
+      hidden: false,
+      isRevealed: false,
+    });
+
+    // 상대 팀 조장 GET → 팀 A 엔트리는 마스킹(빈 배열)만 반환
+    const enemy = await api<{ postseason: PostseasonView }>('GET', viewUrl, captainB.token);
+    expect(enemy.status).toBe(200);
+    const enemySeries = enemy.body.postseason.series[0]!;
+    expect(enemySeries.isRevealed).toBe(false);
+    expect(enemySeries.revealedAt).toBeNull();
+    const masked = enemySeries.lineups.find((l) => l.teamId === teamA.id)!;
+    expect(masked).toMatchObject({
+      submitted: true,
+      hidden: true,
+      isRevealed: false,
+      sets: [],
+      acePlayerIds: [],
+      acePlayerNames: [],
+    });
+    // 응답 어디에도 상대 선수 id·닉네임이 새어 나오지 않는다
+    expect(JSON.stringify(masked)).not.toContain(idsA[1]!);
+    expect(JSON.stringify(masked)).not.toContain(teamA.members[1]!.nickname);
+
+    // 상대 팀 일반 멤버·비로그인 조회자도 마스킹
+    const enemyMember = await api<{ postseason: PostseasonView }>('GET', viewUrl, plainB.token);
+    expect(enemyMember.body.postseason.series[0]!.lineups.find((l) => l.teamId === teamA.id)!.hidden).toBe(true);
+    const anon = await api<{ postseason: PostseasonView }>('GET', viewUrl);
+    expect(anon.body.postseason.series[0]!.lineups.find((l) => l.teamId === teamA.id)!.hidden).toBe(true);
+
+    // 제출한 본인 팀 조장·관리자는 볼 수 있다
+    const own = await api<{ postseason: PostseasonView }>('GET', viewUrl, captainA.token);
+    const ownLineup = own.body.postseason.series[0]!.lineups.find((l) => l.teamId === teamA.id)!;
+    expect(ownLineup.hidden).toBe(false);
+    expect(ownLineup.sets[0]!.playerNames).toEqual([teamA.members[0]!.nickname, teamA.members[1]!.nickname]);
+    const manager = await api<{ postseason: PostseasonView }>('GET', viewUrl, leader.token);
+    expect(manager.body.postseason.series[0]!.lineups.find((l) => l.teamId === teamA.id)!.hidden).toBe(false);
+
+    // 팀 B 조장 제출 → revealedAt 기록 + 양 팀 동시 공개
+    const submitB = await api<{ postseason: PostseasonView }>('POST', lineupUrl, captainB.token, {
+      teamId: teamB.id,
+      sets: [{ setNumber: 1, playerIds: [idsB[0], idsB[1]] }],
+    });
+    expect(submitB.status).toBe(200);
+    const revealedSeries = submitB.body.postseason.series[0]!;
+    expect(revealedSeries.isRevealed).toBe(true);
+    expect(revealedSeries.revealedAt).not.toBeNull();
+    expect(revealedSeries.status).toBe('IN_PROGRESS');
+
+    // 상대(팀 A) 조장이 다시 조회해도 양 팀 전체 공개
+    const revealedForA = await api<{ postseason: PostseasonView }>('GET', viewUrl, captainA.token);
+    const rs = revealedForA.body.postseason.series[0]!;
+    expect(rs.isRevealed).toBe(true);
+    expect(rs.lineups.every((l) => !l.hidden && l.isRevealed && l.sets.length > 0)).toBe(true);
+    expect(rs.lineups.find((l) => l.teamId === teamA.id)!.sets[0]!.playerNames).toEqual([
+      teamA.members[0]!.nickname,
+      teamA.members[1]!.nickname,
+    ]);
+  });
+
+  it('사다리타기/핀볼 추첨 API: 관리자만, 시드·결과 저장과 동일 시드 재현, 결과 확정 적용이 반영된다', async () => {
+    await startServer();
+    const { leader, officer, members, clan } = await setupClan(8);
+    const all = [leader, officer, ...members];
+    const captains = [leader, members[1]!, members[3]!];
+    const league = await createAndCompleteLeague(leader, clan.id, all, captains, 3, '추첨 리그');
+    const ps = await startPostseason(leader, league.id, { minGamesForPostseason: 0 });
+    const series = ps.series[0]!;
+    const drawUrl = `/leagues/${league.id}/postseason/${series.id}/modifiers/draw`;
+    const modifiersUrl = `/leagues/${league.id}/postseason/${series.id}/modifiers`;
+
+    // 비관리자 → 403
+    const forbidden = await api<{ error: string }>('POST', drawUrl, members[0]!.token, { method: 'ladder' });
+    expect(forbidden.status).toBe(403);
+    expect(forbidden.body.error).toBe('NOT_CLAN_MANAGER');
+
+    // 잘못된 방식/시드 → 400
+    const badMethod = await api<{ error: string }>('POST', drawUrl, leader.token, { method: 'roulette' });
+    expect(badMethod.status).toBe(400);
+    expect(badMethod.body.error).toBe('INVALID_INPUT');
+    const badSeed = await api<{ error: string }>('POST', drawUrl, leader.token, { method: 'ladder', seed: '한글 시드' });
+    expect(badSeed.status).toBe(400);
+    expect(badSeed.body.error).toBe('INVALID_INPUT');
+
+    // 사다리타기 추첨 (시드 지정) — 부클랜장(관리자) 실행
+    const ladder = await api<{ postseason: PostseasonView }>('POST', drawUrl, officer.token, {
+      method: 'ladder',
+      seed: 'api-seed-1',
+    });
+    expect(ladder.status).toBe(200);
+    const draw = ladder.body.postseason.modifiers!.draw!;
+    expect(draw).toMatchObject({ method: 'ladder', seed: 'api-seed-1', seriesId: series.id, drawnBy: officer.userId });
+    expect(draw.drawnAt).not.toBeNull();
+    expect(draw.ladderData).not.toBeNull();
+    expect(draw.pinballData).toBeNull();
+    expect(ladder.body.postseason.series[0]!.drawMethod).toBe('ladder');
+    expect(ladder.body.postseason.series[0]!.drawSeed).toBe('api-seed-1');
+    const benefitTeam = draw.teams.find((t) => t.rank === 1)!;
+    expect(benefitTeam.benefitSetNumbers).toHaveLength(2);
+    expect(ladder.body.postseason.modifiers!.teams.find((t) => t.rank === 1)!.benefitSetNumbers).toEqual(
+      benefitTeam.benefitSetNumbers,
+    );
+    expect(draw.teams.find((t) => t.rank === 3)!.penaltySetNumbers).toHaveLength(3);
+
+    // 같은 시드로 다시 추첨하면 완전히 같은 세트·사다리 (재현성)
+    const again = await api<{ postseason: PostseasonView }>('POST', drawUrl, leader.token, {
+      method: 'ladder',
+      seed: 'api-seed-1',
+    });
+    expect(again.status).toBe(200);
+    expect(again.body.postseason.modifiers!.draw!.teams).toEqual(draw.teams);
+    expect(again.body.postseason.modifiers!.draw!.ladderData).toEqual(draw.ladderData);
+
+    // 핀볼 추첨 (시드 생략 → 자동 16자리 hex 시드 저장)
+    const pinball = await api<{ postseason: PostseasonView }>('POST', drawUrl, leader.token, { method: 'pinball' });
+    expect(pinball.status).toBe(200);
+    const pdraw = pinball.body.postseason.modifiers!.draw!;
+    expect(pdraw.method).toBe('pinball');
+    expect(pdraw.seed).toMatch(/^[0-9a-f]{16}$/);
+    expect(pdraw.pinballData).not.toBeNull();
+    expect(pdraw.pinballData!.paths).toHaveLength(5);
+    expect(pdraw.pinballData!.pegs.length).toBe(pdraw.pinballData!.slots * pdraw.pinballData!.rows);
+
+    // 결과 확정 적용 → applied true, 추첨 세트 번호가 유지된다
+    const applied = await api<{ postseason: PostseasonView }>('POST', modifiersUrl, leader.token, { applied: true });
+    expect(applied.status).toBe(200);
+    expect(applied.body.postseason.modifiers!.applied).toBe(true);
+    expect(applied.body.postseason.modifiers!.draw!.seed).toBe(pdraw.seed);
+    expect(applied.body.postseason.modifiers!.teams.find((t) => t.rank === 3)!.penaltySetNumbers).toEqual(
+      pdraw.teams.find((t) => t.rank === 3)!.penaltySetNumbers,
+    );
+  });
+});

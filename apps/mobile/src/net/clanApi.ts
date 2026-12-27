@@ -9,12 +9,14 @@ import type {
   AddHallOfFameRequest,
   AddHallOfFameResponse,
   ApplyPostseasonModifiersRequest,
+  CheckInPostseasonSetRequest,
   ClanDetail,
   ClanJoinRequestInfo,
   ClanListResponse,
   ClanRole,
   CreateClanRequest,
   CreateLeagueRequest,
+  DrawPostseasonBenefitRequest,
   HallOfFameListResponse,
   JoinClanResponse,
   JoinLeagueQueueRequest,
@@ -27,6 +29,7 @@ import type {
   PostseasonView,
   RecordPostseasonSetRequest,
   ResolveLeagueMatchRequest,
+  SetPostseasonScheduleRequest,
   StartPostseasonRequest,
   SubmitPostseasonLineupRequest,
 } from './clanProtocol';
@@ -524,6 +527,58 @@ export async function applyPostseasonModifiers(
   const data = await requestJson<PostseasonResponse>(
     serverUrl,
     `/leagues/${seg(leagueId)}/postseason/${seg(seriesId)}/modifiers`,
+    { method: 'POST', token, body: input },
+    fetchImpl,
+  );
+  return data.postseason;
+}
+
+export async function setPostseasonSchedule(
+  serverUrl: string,
+  token: string,
+  leagueId: string,
+  seriesId: string,
+  input: SetPostseasonScheduleRequest,
+  fetchImpl?: FetchLike,
+): Promise<PostseasonView> {
+  const data = await requestJson<PostseasonResponse>(
+    serverUrl,
+    `/leagues/${seg(leagueId)}/postseason/${seg(seriesId)}/schedule`,
+    { method: 'POST', token, body: input },
+    fetchImpl,
+  );
+  return data.postseason;
+}
+
+export async function checkInPostseasonSet(
+  serverUrl: string,
+  token: string,
+  leagueId: string,
+  seriesId: string,
+  setNumber: number,
+  input: CheckInPostseasonSetRequest,
+  fetchImpl?: FetchLike,
+): Promise<PostseasonView> {
+  const data = await requestJson<PostseasonResponse>(
+    serverUrl,
+    `/leagues/${seg(leagueId)}/postseason/${seg(seriesId)}/sets/${seg(String(setNumber))}/checkin`,
+    { method: 'POST', token, body: input },
+    fetchImpl,
+  );
+  return data.postseason;
+}
+
+export async function drawPostseasonBenefit(
+  serverUrl: string,
+  token: string,
+  leagueId: string,
+  seriesId: string,
+  input: DrawPostseasonBenefitRequest,
+  fetchImpl?: FetchLike,
+): Promise<PostseasonView> {
+  const data = await requestJson<PostseasonResponse>(
+    serverUrl,
+    `/leagues/${seg(leagueId)}/postseason/${seg(seriesId)}/modifiers/draw`,
     { method: 'POST', token, body: input },
     fetchImpl,
   );

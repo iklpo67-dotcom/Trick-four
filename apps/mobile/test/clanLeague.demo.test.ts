@@ -684,3 +684,218 @@ describe('7단계 체험 모드 — 포스트시즌 엔트리 선별 · 세트/�
     expect(controller.store.getState().notice?.text).toContain('중복 출전');
   });
 });
+
+describe('7단계 체험 모드 — 일정·체크인·자동 지각 · 블라인드 공개 · 사다리/핀볼 추첨', () => {
+  function setupCompletedDemo() {
+    const nowMs = Date.parse('2026-12-27T09:00:00.000Z');
+    const demo = new LocalClanDemo({ now: () => nowMs, rng: () => 0.42 });
+    let league = demo.startDefaultLeague();
+    demo.toggleCaptain(DEMO_ME_ID);
+    demo.toggleCaptain('demo-m2');
+    demo.toggleCaptain('demo-m3');
+    league = demo.startDraft();
+    while (league.status === 'DRAFTING') league = demo.draftPick(league.draft.pool[0]!.userId);
+    const slotOf = new Map(league.teams.map((team) => [team.id, team.slot]));
+    for (const match of league.matches) {
+      const aWins = (slotOf.get(match.teamAId) ?? 0) < (slotOf.get(match.teamBId) ?? 0);
+      league = demo.recordMatchResult(match.id, aWins ? 100 : 60, aWins ? 60 : 100);
+    }
+    return { demo, league };
+  }
+
+  it('KST 일정 설정(시리즈·세트) → 체크인 → 자동 지각(7분 -100점) → 수동 우선(15분 탈주패)', () => {
+    const { demo, league } = setupCompletedDemo();
+    const [, team1, team2] = league.teams;
+    let ps = demo.startPostseason({ minGamesForPostseason: 0, allowIneligiblePlayers: true });
+    const semi = ps.series[0]!; // 2위 team1 (A) vs 3위 team2 (B)
+    expect(semi.teamAId).toBe(team1!.id);
+    expect(semi.teamBId).toBe(team2!.id);
+    expect(semi.scheduledAt).toBeNull();
+    expect(semi.sets[0]!.latePreview.label).toBe('일정 미설정');
+
+    // 시리즈 전체 예정 시각 (KST 로컬 입력)
+    ps = demo.setPostseasonSchedule(semi.id, { scheduledAt: '2026-12-28 20:00' });
+    expect(ps.series[0]!.scheduledAt).toBe('2026-12-28T11:00:00.000Z');
+    expect(ps.series[0]!.sets[0]!.scheduledAt).toBe('2026-12-28T11:00:00.000Z');
+    expect(ps.series[0]!.sets[0]!.ownScheduledAt).toBeNull();
+    expect(ps.series[0]!.sets[0]!.latePreview.label).toBe('체크인 대기');
+
+    // 개별 세트(2세트) 예정 시각 덮어쓰기
+    ps = demo.setPostseasonSchedule(semi.id, { scheduledAt: '2026-12-29 19:30', setNumber: 2 });
+    expect(ps.series[0]!.sets[1]!.scheduledAt).toBe('2026-12-29T10:30:00.000Z');
+    expect(ps.series[0]!.sets[1]!.ownScheduledAt).toBe('2026-12-29T10:30:00.000Z');
+    expect(ps.series[0]!.sets[0]!.scheduledAt).toBe('2026-12-28T11:00:00.000Z');
+
+    // 팀 A 7분 지각 체크인 → 미리보기 '지각 7분 (-100점)'
+    ps = demo.checkInPostseasonSet(semi.id, 1, { teamId: team1!.id, checkedInAt: '2026-12-28T11:07:00.000Z' });
+    let set1 = ps.series[0]!.sets[0]!;
+    expect(set1.teamACheckInAt).toBe('2026-12-28T11:07:00.000Z');
+    expect(set1.teamBCheckInAt).toBeNull();
+    expect(set1.latePreview).toMatchObject({ source: 'checkin', label: '지각 7분 (-100점)', lateTeamId: team1!.id, adjustment: -100 });
+    expect(set1.lateTeamA).toMatchObject({ lateMinutes: 7, verdict: 'penalty', adjustment: -100 });
+    expect(set1.lateTeamB).toMatchObject({ lateMinutes: null, label: '체크인 전' });
+
+    // 팀 B 정시 체크인 → 양 팀 체크인으로 actualStartedAt = 더 늦은 시각
+    ps = demo.checkInPostseasonSet(semi.id, 1, { teamId: team2!.id, checkedInAt: '2026-12-28T11:00:00.000Z' });
+    set1 = ps.series[0]!.sets[0]!;
+    expect(set1.actualStartedAt).toBe('2026-12-28T11:07:00.000Z');
+    expect(set1.lateTeamB).toMatchObject({ lateMinutes: 0, verdict: 'normal', label: '정상' });
+
+    // 수동 지각값 없이 결과 입력 → 자동 계산: 팀 A 7분 지각 -100점 → 0 : 90 → 팀 B 승
+    ps = demo.recordPostseasonSetResult(semi.id, 1, { scoreA: 100, scoreB: 90 });
+    set1 = ps.series[0]!.sets[0]!;
+    expect(set1).toMatchObject({
+      autoLateSource: 'checkin',
+      lateMinutes: 7,
+      lateTeamId: team1!.id,
+      lateAdjustment: -100,
+      lateForfeit: false,
+      effectiveScoreA: 0,
+      effectiveScoreB: 90,
+      winnerTeamId: team2!.id,
+    });
+    expect(set1.latePreview.label).toBe('지각 7분 (-100점)');
+    expect(set1.lateTeamA.label).toBe('지각 7분 (-100점)');
+    expect(set1.lateTeamB.label).toBe('정상');
+
+    // 세트 2: 체크인 없이 수동 15분 → 탈주패 우선 (autoLateSource = manual)
+    ps = demo.recordPostseasonSetResult(semi.id, 2, { scoreA: 200, scoreB: 10, lateMinutes: 15, lateTeamId: team2!.id });
+    expect(ps.series[0]!.sets[1]).toMatchObject({
+      autoLateSource: 'manual',
+      lateMinutes: 15,
+      lateTeamId: team2!.id,
+      lateForfeit: true,
+      winnerTeamId: team1!.id,
+    });
+
+    // 세트 3: 수동 0 → 체크인이 있어도 지각 없음 고정
+    ps = demo.checkInPostseasonSet(semi.id, 3, { teamId: team2!.id, checkedInAt: '2026-12-28T11:20:00.000Z' });
+    expect(ps.series[0]!.sets[2]!.latePreview.label).toBe('지각 20분 (탈주패)');
+    ps = demo.recordPostseasonSetResult(semi.id, 3, { scoreA: 100, scoreB: 100, lateMinutes: 0 });
+    expect(ps.series[0]!.sets[2]).toMatchObject({
+      autoLateSource: 'manual',
+      lateMinutes: 0,
+      lateTeamId: null,
+      lateAdjustment: 0,
+      lateForfeit: false,
+      winnerTeamId: null,
+    });
+  });
+
+  it('블라인드 엔트리: 한 팀 제출 시 revealedAt 없음 → 양 팀 제출 순간 revealedAt 기록·동시 공개', () => {
+    const { demo, league } = setupCompletedDemo();
+    const [, team1, team2] = league.teams;
+    let ps = demo.startPostseason({ minGamesForPostseason: 0, allowIneligiblePlayers: true });
+    const semi = ps.series[0]!;
+
+    ps = demo.submitPostseasonLineup(semi.id, {
+      teamId: team1!.id,
+      sets: [{ setNumber: 1, playerIds: [team1!.members[0]!.userId, team1!.members[1]!.userId] }],
+    });
+    let series = ps.series[0]!;
+    expect(series.isRevealed).toBe(false);
+    expect(series.revealedAt).toBeNull();
+    const lineupA = series.lineups.find((l) => l.teamId === team1!.id)!;
+    expect(lineupA).toMatchObject({ submitted: true, hidden: false, isRevealed: false });
+    expect(lineupA.warnings.join(' ')).toContain('미입력 세트');
+
+    ps = demo.submitPostseasonLineup(semi.id, {
+      teamId: team2!.id,
+      sets: [{ setNumber: 1, playerIds: [team2!.members[0]!.userId, team2!.members[1]!.userId] }],
+    });
+    series = ps.series[0]!;
+    expect(series.isRevealed).toBe(true);
+    expect(series.revealedAt).not.toBeNull();
+    expect(series.lineups.every((l) => l.submitted && !l.hidden && l.isRevealed && l.sets.length > 0)).toBe(true);
+  });
+
+  it('사다리타기/핀볼 추첨: 시드 결정성 · modifiers.draw/시리즈 저장 · 같은 시드 재현 · 결과 확정 적용', () => {
+    const { demo, league } = setupCompletedDemo();
+    const [team0] = league.teams;
+    let ps = demo.startPostseason({ minGamesForPostseason: 0, allowIneligiblePlayers: true });
+    const semi = ps.series[0]!;
+
+    // 사다리타기 (시드 지정)
+    ps = demo.drawPostseasonBenefit(semi.id, { method: 'ladder', seed: 'demo-seed' });
+    const draw = ps.modifiers!.draw!;
+    expect(draw).toMatchObject({ method: 'ladder', seed: 'demo-seed', seriesId: semi.id, drawnBy: DEMO_ME_ID });
+    expect(draw.drawnAt).not.toBeNull();
+    expect(draw.ladderData).not.toBeNull();
+    expect(draw.pinballData).toBeNull();
+    expect(ps.series[0]!.drawMethod).toBe('ladder');
+    expect(ps.series[0]!.drawSeed).toBe('demo-seed');
+    const benefit = draw.teams.find((t) => t.rank === 1)!;
+    expect(benefit.teamId).toBe(team0!.id);
+    expect(benefit.benefitSetNumbers).toHaveLength(2);
+    expect(draw.teams.find((t) => t.rank === 3)!.penaltySetNumbers).toHaveLength(3);
+    expect(ps.modifiers!.teams.find((t) => t.rank === 1)!.benefitSetNumbers).toEqual(benefit.benefitSetNumbers);
+    expect(draw.ladderData!.paths).toHaveLength(5);
+
+    // 같은 시드로 다시 추첨 → 완전히 같은 결과 (재현성)
+    const again = demo.drawPostseasonBenefit(semi.id, { method: 'ladder', seed: 'demo-seed' });
+    expect(again.modifiers!.draw!.teams).toEqual(draw.teams);
+    expect(again.modifiers!.draw!.ladderData).toEqual(draw.ladderData);
+
+    // 핀볼 (시드 생략 → 자동 16자리 hex 시드)
+    const pin = demo.drawPostseasonBenefit(semi.id, { method: 'pinball' });
+    const pdraw = pin.modifiers!.draw!;
+    expect(pdraw.method).toBe('pinball');
+    expect(pdraw.seed).toMatch(/^[0-9a-f]{16}$/);
+    expect(pdraw.pinballData).not.toBeNull();
+    expect(pdraw.pinballData!.paths).toHaveLength(5);
+
+    // 결과 확정 적용
+    const applied = demo.applyPostseasonModifiers(semi.id, { applied: true });
+    expect(applied.modifiers).toMatchObject({ applied: true });
+    expect(applied.modifiers!.draw!.seed).toBe(pdraw.seed);
+    expect(applied.modifiers!.teams.find((t) => t.rank === 3)!.penaltySetNumbers).toEqual(
+      pdraw.teams.find((t) => t.rank === 3)!.penaltySetNumbers,
+    );
+  });
+
+  it('AppController 체험 모드: setPostseasonSchedule · checkInPostseasonSet · drawPostseasonBenefit 가 상태에 반영된다', async () => {
+    const { AppController } = await import('../src/state/appController');
+    const controller = new AppController();
+    await controller.init();
+    controller.startClanDemo();
+    const leagueId = controller.store.getState().clan.detail!.leagues[0]!.id;
+    await controller.openLeague(leagueId);
+    await controller.setLeagueCaptain(DEMO_ME_ID, true);
+    await controller.setLeagueCaptain('demo-m2', true);
+    await controller.setLeagueCaptain('demo-m3', true);
+    await controller.startLeagueDraft();
+    let league = controller.store.getState().clan.league!;
+    let guard = 0;
+    while (league.status === 'DRAFTING') {
+      await controller.draftLeaguePick(league.draft.pool[0]!.userId);
+      league = controller.store.getState().clan.league!;
+      guard += 1;
+      if (guard > 20) throw new Error('draft runaway');
+    }
+    const slotOf = new Map(league.teams.map((team) => [team.id, team.slot]));
+    for (const match of league.matches) {
+      const aWins = (slotOf.get(match.teamAId) ?? 0) < (slotOf.get(match.teamBId) ?? 0);
+      await controller.recordLeagueMatchResult(match.id, aWins ? 100 : 60, aWins ? 60 : 100);
+    }
+    expect(await controller.startPostseason({ minGamesForPostseason: 0 })).toBe(true);
+    let postseason = controller.store.getState().clan.postseason!;
+    const semi = postseason.series[0]!;
+    const [, team1] = league.teams;
+
+    expect(await controller.setPostseasonSchedule(semi.id, { scheduledAt: '2026-12-28 20:00' })).toBe(true);
+    expect(controller.store.getState().clan.postseason!.series[0]!.scheduledAt).toBe('2026-12-28T11:00:00.000Z');
+
+    expect(
+      await controller.checkInPostseasonSet(semi.id, 1, { teamId: team1!.id, checkedInAt: '2026-12-28T11:06:00.000Z' }),
+    ).toBe(true);
+    postseason = controller.store.getState().clan.postseason!;
+    expect(postseason.series[0]!.sets[0]!.teamACheckInAt).toBe('2026-12-28T11:06:00.000Z');
+    expect(postseason.series[0]!.sets[0]!.latePreview.label).toBe('지각 6분 (-100점)');
+
+    expect(await controller.drawPostseasonBenefit(semi.id, { method: 'ladder', seed: 'ctrl-seed' })).toBe(true);
+    postseason = controller.store.getState().clan.postseason!;
+    expect(postseason.modifiers!.draw).toMatchObject({ method: 'ladder', seed: 'ctrl-seed' });
+    expect(postseason.modifiers!.draw!.ladderData).not.toBeNull();
+    expect(controller.store.getState().notice?.kind).toBe('success');
+  });
+});

@@ -390,7 +390,10 @@ export function createTrickFourServer(options: TrickFourServerOptions = {}): Tri
           'GET /leagues/:leagueId/postseason',
           'POST /leagues/:leagueId/postseason/:seriesId/lineup',
           'POST /leagues/:leagueId/postseason/:seriesId/sets/:setNumber/result',
+          'POST /leagues/:leagueId/postseason/:seriesId/sets/:setNumber/checkin',
+          'POST /leagues/:leagueId/postseason/:seriesId/schedule',
           'POST /leagues/:leagueId/postseason/:seriesId/modifiers',
+          'POST /leagues/:leagueId/postseason/:seriesId/modifiers/draw',
           'WS /ws?token=',
         ],
       });

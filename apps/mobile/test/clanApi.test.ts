@@ -9,10 +9,12 @@ import {
   addHallOfFame,
   addLeagueTeamMember,
   applyPostseasonModifiers,
+  checkInPostseasonSet,
   createClan,
   createClanLeague,
   decideClanJoinRequest,
   draftLeaguePick,
+  drawPostseasonBenefit,
   fetchClanList,
   fetchHallOfFame,
   fetchLeague,
@@ -25,6 +27,7 @@ import {
   recordPostseasonSetResult,
   resolveLeagueMatch,
   setLeagueCaptain,
+  setPostseasonSchedule,
   startPostseason,
   submitPostseasonLineup,
   updateClanMember,
@@ -373,5 +376,39 @@ describe('clanApi — 7단계 포스트시즌 엔트리·세트/에결 시리즈
     await expect(
       recordPostseasonSetResult(BASE, TOKEN, 'L1', 'S1', 1, { scoreA: 100, scoreB: 80 }, forbidden.fetchImpl),
     ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+  });
+
+  it('일정 설정·체크인·사다리/핀볼 추첨 경로와 본문을 정확히 호출한다', async () => {
+    const { fetchImpl, calls } = mockFetch(() => ({
+      ok: true,
+      status: 200,
+      body: { postseason: { leagueId: 'L1', started: true, status: 'ACTIVE', series: [] } },
+    }));
+
+    const scheduled = await setPostseasonSchedule(BASE, TOKEN, 'L1', 'S1', { scheduledAt: '2026-12-28 20:00' }, fetchImpl);
+    expect(calls[0]!.method).toBe('POST');
+    expect(calls[0]!.url).toBe('http://localhost:2567/leagues/L1/postseason/S1/schedule');
+    expect(JSON.parse(calls[0]!.body!)).toEqual({ scheduledAt: '2026-12-28 20:00' });
+    expect(scheduled.leagueId).toBe('L1');
+
+    await setPostseasonSchedule(BASE, TOKEN, 'L1', 'S1', { scheduledAt: '2026-12-29 19:30', setNumber: 2 }, fetchImpl);
+    expect(calls[1]!.url).toBe('http://localhost:2567/leagues/L1/postseason/S1/schedule');
+    expect(JSON.parse(calls[1]!.body!)).toEqual({ scheduledAt: '2026-12-29 19:30', setNumber: 2 });
+
+    await checkInPostseasonSet(BASE, TOKEN, 'L1', 'S1', 3, { teamId: 'T1' }, fetchImpl);
+    expect(calls[2]!.method).toBe('POST');
+    expect(calls[2]!.url).toBe('http://localhost:2567/leagues/L1/postseason/S1/sets/3/checkin');
+    expect(JSON.parse(calls[2]!.body!)).toEqual({ teamId: 'T1' });
+
+    await checkInPostseasonSet(BASE, TOKEN, 'L1', 'S1', 3, { teamId: 'T1', checkedInAt: '2026-12-28T11:07:00.000Z' }, fetchImpl);
+    expect(JSON.parse(calls[3]!.body!)).toEqual({ teamId: 'T1', checkedInAt: '2026-12-28T11:07:00.000Z' });
+
+    await drawPostseasonBenefit(BASE, TOKEN, 'L1', 'S1', { method: 'ladder', seed: 'trickfour' }, fetchImpl);
+    expect(calls[4]!.method).toBe('POST');
+    expect(calls[4]!.url).toBe('http://localhost:2567/leagues/L1/postseason/S1/modifiers/draw');
+    expect(JSON.parse(calls[4]!.body!)).toEqual({ method: 'ladder', seed: 'trickfour' });
+
+    await drawPostseasonBenefit(BASE, TOKEN, 'L1', 'S1', { method: 'pinball' }, fetchImpl);
+    expect(JSON.parse(calls[5]!.body!)).toEqual({ method: 'pinball' });
   });
 });

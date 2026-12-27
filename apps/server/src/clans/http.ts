@@ -29,9 +29,12 @@
  *   POST   /clans/:id/hall-of-fame                   명예의 전당 등록
  *   POST   /leagues/:leagueId/postseason/start       7단계 포스트시즌 시작 (정규 순위 기반 시리즈·포맷·베네핏 초안)
  *   GET    /leagues/:leagueId/postseason             포스트시즌 조회 (시리즈·엔트리·자격·베네핏/패널티·화공 필수 안내)
- *   POST   /leagues/:leagueId/postseason/:seriesId/lineup    조장 엔트리 (세트별 2인 페어·에결 멤버) 제출
- *   POST   /leagues/:leagueId/postseason/:seriesId/sets/:setNumber/result  세트 결과 (점수·지각·베네핏/패널티)
+ *   POST   /leagues/:leagueId/postseason/:seriesId/lineup    조장 엔트리 (세트별 2인 페어·에결 멤버) 제출 — 양 팀 제출 전 비공개(블라인드)
+ *   POST   /leagues/:leagueId/postseason/:seriesId/sets/:setNumber/result  세트 결과 (점수·지각·베네핏/패널티 — 수동 없으면 자동 지각 계산)
+ *   POST   /leagues/:leagueId/postseason/:seriesId/sets/:setNumber/checkin 세트 체크인 (팀 조장/멤버·관리자) { teamId, checkedInAt? }
+ *   POST   /leagues/:leagueId/postseason/:seriesId/schedule  시리즈·세트 예정 시각 설정 (관리자) { scheduledAt, setNumber? }
  *   POST   /leagues/:leagueId/postseason/:seriesId/modifiers 순위별 베네핏/패널티·메모 적용
+ *   POST   /leagues/:leagueId/postseason/:seriesId/modifiers/draw  베네핏/패널티 세트 추첨 (관리자) { method: 'ladder'|'pinball', seed? }
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -518,6 +521,54 @@ const ROUTES: RouteDef[] = [
         decode(route.params[0]!),
         decode(route.params[1]!),
         b,
+      );
+      sendJson(route.res, 200, { postseason });
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/leagues\/([^/]+)\/postseason\/([^/]+)\/modifiers\/draw$/,
+    handler: async (route) => {
+      const actor = requiredUser(route);
+      const b = await body(route);
+      const postseason = route.ctx.service.drawPostseasonBenefit(
+        actor,
+        decode(route.params[0]!),
+        decode(route.params[1]!),
+        { method: b.method, seed: b.seed },
+      );
+      sendJson(route.res, 200, { postseason });
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/leagues\/([^/]+)\/postseason\/([^/]+)\/schedule$/,
+    handler: async (route) => {
+      const actor = requiredUser(route);
+      const b = await body(route);
+      const postseason = route.ctx.service.setPostseasonSchedule(
+        actor,
+        decode(route.params[0]!),
+        decode(route.params[1]!),
+        { scheduledAt: b.scheduledAt, setNumber: b.setNumber },
+      );
+      sendJson(route.res, 200, { postseason });
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/leagues\/([^/]+)\/postseason\/([^/]+)\/sets\/([^/]+)\/checkin$/,
+    handler: async (route) => {
+      const actor = requiredUser(route);
+      const b = await body(route);
+      const rawSetNumber = decode(route.params[2]!);
+      const setNumber = /^\d+$/.test(rawSetNumber) ? Number(rawSetNumber) : rawSetNumber;
+      const postseason = route.ctx.service.checkInPostseasonSet(
+        actor,
+        decode(route.params[0]!),
+        decode(route.params[1]!),
+        setNumber,
+        { teamId: b.teamId, checkedInAt: b.checkedInAt },
       );
       sendJson(route.res, 200, { postseason });
     },

@@ -11,11 +11,13 @@ import {
   applyPostseasonModifiers as engineApplyPostseasonModifiers,
   buildLeagueDetail,
   buildPostseasonView,
+  checkInPostseasonSet as engineCheckInPostseasonSet,
   completeLeague as engineCompleteLeague,
   countPartnerGamesOnDate,
   countPlayerGamesPlayed,
   createLeagueState,
   draftPick as engineDraftPick,
+  drawPostseasonBenefit as engineDrawPostseasonBenefit,
   getLeagueRules,
   joinLeague as engineJoinLeague,
   kstDateKey,
@@ -23,6 +25,7 @@ import {
   recordPostseasonSetResult as engineRecordPostseasonSetResult,
   resolveLeagueMatch as engineResolveLeagueMatch,
   sanitizeOneLine,
+  setPostseasonSchedule as engineSetPostseasonSchedule,
   startAutoLeagueMatch as engineStartAutoLeagueMatch,
   startDraft as engineStartDraft,
   startPostseason as engineStartPostseason,
@@ -44,16 +47,19 @@ import {
 import type {
   AddHallOfFameRequest,
   ApplyPostseasonModifiersRequest,
+  CheckInPostseasonSetRequest,
   ClanDetail,
   ClanJoinRequestInfo,
   ClanMemberInfo,
   ClanRole as ClanRoleType,
   CreateLeagueRequest,
+  DrawPostseasonBenefitRequest,
   JoinLeagueQueueRequest,
   LeagueQueueMatchInfo,
   LeagueQueueSnapshot,
   RecordPostseasonSetRequest,
   ResolveLeagueMatchRequest,
+  SetPostseasonScheduleRequest,
   StartPostseasonRequest,
   SubmitPostseasonLineupRequest,
 } from '../net/clanProtocol';
@@ -872,7 +878,7 @@ export class LocalClanDemo {
   postseasonView(leagueId?: string | null): PostseasonView {
     const league = this.requireLeague(leagueId);
     const ps = this.postseasonByLeague.get(league.id) ?? null;
-    return buildPostseasonView(league, ps, { viewerId: this.me.userId, viewerRole: this.myRole() });
+    return buildPostseasonView(league, ps, { viewerId: this.me.userId, viewerRole: this.myRole(), now: this.nowIso() });
   }
 
   startPostseason(input: StartPostseasonRequest = {}): PostseasonView {
@@ -904,6 +910,35 @@ export class LocalClanDemo {
     const league = this.requireLeague();
     const ps = this.requirePostseasonState(league);
     engineApplyPostseasonModifiers(league, ps, seriesId, input, this.me.userId, this.nowIso());
+    return this.postseasonView(league.id);
+  }
+
+  /** 시리즈/세트 예정 시각 설정 (체험 모드에서는 항상 클랜 관리자) */
+  setPostseasonSchedule(seriesId: string, input: SetPostseasonScheduleRequest): PostseasonView {
+    const league = this.requireLeague();
+    const ps = this.requirePostseasonState(league);
+    engineSetPostseasonSchedule(league, ps, seriesId, { scheduledAt: input.scheduledAt, setNumber: input.setNumber }, this.me.userId, this.nowIso(), {
+      canManage: this.myRole() === 'leader' || this.myRole() === 'officer',
+    });
+    return this.postseasonView(league.id);
+  }
+
+  /** 세트 체크인 */
+  checkInPostseasonSet(seriesId: string, setNumber: number, input: CheckInPostseasonSetRequest): PostseasonView {
+    const league = this.requireLeague();
+    const ps = this.requirePostseasonState(league);
+    const role = this.myRole();
+    engineCheckInPostseasonSet(league, ps, seriesId, setNumber, { teamId: input.teamId, checkedInAt: input.checkedInAt }, this.me.userId, this.nowIso(), {
+      canManage: role === 'leader' || role === 'officer',
+    });
+    return this.postseasonView(league.id);
+  }
+
+  /** 사다리타기/핀볼 베네핏·패널티 세트 추첨 */
+  drawPostseasonBenefit(seriesId: string, input: DrawPostseasonBenefitRequest): PostseasonView {
+    const league = this.requireLeague();
+    const ps = this.requirePostseasonState(league);
+    engineDrawPostseasonBenefit(league, ps, seriesId, { method: input.method, seed: input.seed }, this.me.userId, this.nowIso());
     return this.postseasonView(league.id);
   }
 

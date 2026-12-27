@@ -15,6 +15,8 @@
  *  - 리그 ACTIVE 중 새 클랜원 팀 추가는 allowMidLeagueJoin 옵션이 켜져 있을 때만 허용 (기본 false)
  */
 
+import { createSeededRng, type Rng } from './rng.js';
+
 export type ClanRole = 'leader' | 'officer' | 'member';
 export type ClanJoinPolicy = 'open' | 'approval';
 export type LeagueStatus = 'RECRUITING' | 'DRAFTING' | 'ACTIVE' | 'COMPLETED';
@@ -2216,6 +2218,9 @@ export const POSTSEASON_VOICE_CHAT_NOTICE =
 export type PostseasonStatus = 'ACTIVE' | 'COMPLETED';
 export type PostseasonSeriesStatus = 'SCHEDULED' | 'IN_PROGRESS' | 'COMPLETED';
 export type PostseasonRoundStage = 'semifinal' | 'final';
+export type PostseasonAutoLateSource = 'checkin' | 'manual';
+export type PostseasonDrawMethod = 'ladder' | 'pinball';
+export type PostseasonLateVerdict = 'normal' | 'penalty' | 'forfeit';
 
 /** 세트 결과 레코드 (원점수 + 수동 보정 + 자동 베네핏/패널티 + 지각 판정) */
 export interface PostseasonSetResult {
@@ -2236,12 +2241,142 @@ export interface PostseasonSetResult {
   lateTeamId: string | null;
   lateAdjustment: number;
   lateForfeit: boolean;
+  /** 세트 예정 시각(ISO). 없으면 시리즈 기본 예정 시각(series.scheduledAt)을 따른다 */
+  scheduledAt?: string | null;
+  /** 팀 A 체크인 시각(ISO) — 조장/멤버(또는 관리자)가 기록 */
+  teamACheckInAt?: string | null;
+  /** 팀 B 체크인 시각(ISO) */
+  teamBCheckInAt?: string | null;
+  /** 실제 세트 시작 시각(ISO) — 양 팀 체크인 시 더 늦은 체크인 시각으로 자동 기록 */
+  actualStartedAt?: string | null;
+  /** 지각 산출 출처: 'checkin' = 체크인/실제 시작 시각 자동 계산, 'manual' = 관리자 수동 입력 */
+  autoLateSource?: PostseasonAutoLateSource | null;
   effectiveScoreA: number | null;
   effectiveScoreB: number | null;
   winnerTeamId: string | null;
   recordedBy: string | null;
   recordedAt: string | null;
   note: string;
+}
+
+// ---------------------------------------------------------------------------
+// 포스트시즌 일정·체크인·자동 지각 판정 helper
+// ---------------------------------------------------------------------------
+
+const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
+
+/**
+ * 예정/체크인 시각 입력 정규화.
+ *  - ISO 8601 (타임존 포함: 2026-12-28T20:00:00+09:00 / ...Z)
+ *  - KST 로컬 입력 (타임존 생략: 2026-12-28 20:00 / 2026-12-28T20:00[:00]) → Asia/Seoul(+09:00) 기준 해석
+ *  - null / '' → null (일정 해제)
+ */
+export function normalizePostseasonDateTime(value: unknown, label = '시각'): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value !== 'string') {
+    throw new LeagueError('INVALID_INPUT', `${label}은 ISO 8601 또는 KST 날짜/시각 문자열이어야 합니다.`);
+  }
+  const raw = value.trim();
+  if (raw.length === 0) return null;
+  const local = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(raw);
+  if (local) {
+    const year = Number(local[1]);
+    const month = Number(local[2]);
+    const day = Number(local[3]);
+    const hour = Number(local[4]);
+    const minute = Number(local[5]);
+    const second = Number(local[6] ?? '0');
+    if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+      throw new LeagueError('INVALID_INPUT', `${label}이 올바른 날짜/시각이 아닙니다.`);
+    }
+    const utc = Date.UTC(year, month - 1, day, hour, minute, second);
+    const check = new Date(utc);
+    if (
+      check.getUTCFullYear() !== year ||
+      check.getUTCMonth() !== month - 1 ||
+      check.getUTCDate() !== day ||
+      check.getUTCHours() !== hour ||
+      check.getUTCMinutes() !== minute
+    ) {
+      throw new LeagueError('INVALID_INPUT', `${label}이 올바른 날짜/시각이 아닙니다.`);
+    }
+    return new Date(utc - KST_OFFSET_MS).toISOString();
+  }
+  if (!/(Z|[+-]\d{2}:?\d{2})$/i.test(raw)) {
+    throw new LeagueError(
+      'INVALID_INPUT',
+      `${label}은 ISO 8601(예: 2026-12-28T20:00:00+09:00) 또는 KST 시각(예: 2026-12-28 20:00) 형식이어야 합니다.`,
+    );
+  }
+  const ms = Date.parse(raw);
+  if (!Number.isFinite(ms)) throw new LeagueError('INVALID_INPUT', `${label}이 올바른 날짜/시각이 아닙니다.`);
+  return new Date(ms).toISOString();
+}
+
+/** 지각 분수 = max(0, floor((도착 - 예정) / 60000)). 시각이 없거나 올바르지 않으면 null */
+export function calculateLateMinutes(scheduledAt: string | null | undefined, arrivedAt: string | null | undefined): number | null {
+  if (!scheduledAt || !arrivedAt) return null;
+  const scheduledMs = Date.parse(scheduledAt);
+  const arrivedMs = Date.parse(arrivedAt);
+  if (!Number.isFinite(scheduledMs) || !Number.isFinite(arrivedMs)) return null;
+  return Math.max(0, Math.floor((arrivedMs - scheduledMs) / 60000));
+}
+
+/** 지각 분수 → 판정 (0~4분 정상 / 5~14분 -100점 / 15분+ 탈주패) */
+export function evaluatePostseasonLate(minutes: number | null | undefined): {
+  verdict: PostseasonLateVerdict | null;
+  adjustment: number;
+  forfeit: boolean;
+  label: string;
+} {
+  if (minutes === null || minutes === undefined) {
+    return { verdict: null, adjustment: 0, forfeit: false, label: '지각 없음' };
+  }
+  if (minutes >= POSTSEASON_LATE_FORFEIT_MINUTES) {
+    return { verdict: 'forfeit', adjustment: 0, forfeit: true, label: `지각 ${minutes}분 (탈주패)` };
+  }
+  if (minutes >= POSTSEASON_LATE_PENALTY_MINUTES) {
+    return { verdict: 'penalty', adjustment: POSTSEASON_LATE_PENALTY_POINTS, forfeit: false, label: `지각 ${minutes}분 (-100점)` };
+  }
+  return { verdict: 'normal', adjustment: 0, forfeit: false, label: '정상' };
+}
+
+/** 자동 지각 미리보기 라벨: '정상' | '지각 7분 (-100점)' | '지각 18분 (탈주패)' */
+export function formatPostseasonLateLabel(minutes: number | null | undefined): string {
+  return evaluatePostseasonLate(minutes).label;
+}
+
+/** 세트 조회용 팀별 지각 내역 */
+export interface PostseasonTeamLateView {
+  teamId: string;
+  teamName: string;
+  checkInAt: string | null;
+  arrivedAt: string | null;
+  /** 예정 시각 대비 지각 분(도착 시각 기준). 산출 불가면 null */
+  lateMinutes: number | null;
+  verdict: PostseasonLateVerdict | null;
+  /** 이 조에 반영되는(또는 미리보기) 지각 보정 — 5~14분 -100, 탈주패는 0 */
+  adjustment: number;
+  forfeit: boolean;
+  /** 예정 시각이 지났는데 아직 체크인하지 않아 현재 시각으로 잠정 계산한 값인지 */
+  provisional: boolean;
+  label: string;
+}
+
+/** 세트 단위 자동 지각 미리보기 */
+export interface PostseasonLatePreview {
+  /** 'checkin' = 체크인/실제 시작 시각 기반 자동 계산, 'manual' = 수동 입력, null = 산출 전 */
+  source: PostseasonAutoLateSource | null;
+  lateTeamId: string | null;
+  lateTeamName: string | null;
+  lateMinutes: number | null;
+  adjustment: number;
+  forfeit: boolean;
+  provisional: boolean;
+  /** '정상' | '지각 7분 (-100점)' | '지각 18분 (탈주패)' | '일정 미설정' | '체크인 대기' | '지각 없음' */
+  label: string;
+  teamA: PostseasonTeamLateView;
+  teamB: PostseasonTeamLateView;
 }
 
 export interface PostseasonLineupSet {
@@ -2296,6 +2431,14 @@ export interface PostseasonSeries {
   createdBy: string;
   startedAt: string | null;
   completedAt: string | null;
+  /** 시리즈 기본 예정 시각(ISO). 개별 세트에 set.scheduledAt 이 있으면 세트 값이 우선 */
+  scheduledAt?: string | null;
+  /** 양 팀 엔트리 동시 공개 시각(ISO) — 양 팀 모두 제출하면 자동 기록 */
+  revealedAt?: string | null;
+  /** 마지막 베네핏/패널티 세트 추첨 방식·시드·결과(재생 검증용). 정본은 modifiers.draw */
+  drawMethod?: PostseasonDrawMethod | null;
+  drawSeed?: string | null;
+  drawResult?: PostseasonBenefitDraw | null;
 }
 
 export interface PostseasonTeamModifier {
@@ -2326,6 +2469,74 @@ export interface PostseasonModifiers {
   extraPenaltyGamesForGap: number;
   teams: PostseasonTeamModifier[];
   notes: string[];
+  /** 사다리타기/핀볼 추첨으로 결정한 베네핏·패널티 세트 결과(시드 재생 검증용) */
+  draw?: PostseasonBenefitDraw | null;
+}
+
+// ---------------------------------------------------------------------------
+// 사다리타기 / 핀볼 추첨 — 시드 기반 공정 추첨 (누구나 같은 시드로 재생 검증)
+// ---------------------------------------------------------------------------
+
+export interface PostseasonDrawRung {
+  /** 0-based 행 (위→아래) */
+  row: number;
+  /** 0-based 열 — col 과 col+1 사이 가로줄 */
+  col: number;
+}
+
+export interface PostseasonDrawPath {
+  teamId: string;
+  teamName: string;
+  kind: 'benefit' | 'penalty';
+  /** 출발 슬롯 (0-based) */
+  startCol: number;
+  /** 도착 슬롯 (0-based) */
+  endCol: number;
+  /** 당첨 세트 번호 (1-based) */
+  setNumber: number;
+  /** 핀볼 경로 점(정규화 0~1, x 좌→우 / y 위→아래). 사다리는 빈 배열 */
+  points: { x: number; y: number }[];
+}
+
+export interface PostseasonLadderData {
+  method: 'ladder';
+  slots: number;
+  rows: number;
+  rungs: PostseasonDrawRung[];
+  paths: PostseasonDrawPath[];
+  /** 하단 슬롯 라벨 = 세트 번호 (1..slots) */
+  slotLabels: number[];
+}
+
+export interface PostseasonPinballData {
+  method: 'pinball';
+  slots: number;
+  rows: number;
+  pegs: { x: number; y: number }[];
+  paths: PostseasonDrawPath[];
+  slotLabels: number[];
+}
+
+export interface PostseasonDrawTeamResult {
+  teamId: string;
+  teamName: string;
+  rank: number;
+  benefitSetNumbers: number[];
+  penaltySetNumbers: number[];
+}
+
+export interface PostseasonBenefitDraw {
+  method: PostseasonDrawMethod;
+  /** 추첨 시드 — 같은 시드·같은 방식이면 항상 같은 결과가 나온다 */
+  seed: string;
+  seriesId: string;
+  /** 추첨 대상 세트 수 (= 시리즈 regularSets) */
+  slots: number;
+  teams: PostseasonDrawTeamResult[];
+  ladderData: PostseasonLadderData | null;
+  pinballData: PostseasonPinballData | null;
+  drawnAt: string | null;
+  drawnBy: string | null;
 }
 
 /** 리그별 포스트시즌 상태 (ClanStore 스냅샷의 postseason[leagueId] 에 영속화) */
@@ -2429,6 +2640,11 @@ function emptyPostseasonSet(setNumber: number, isAceMatch: boolean): PostseasonS
     lateTeamId: null,
     lateAdjustment: 0,
     lateForfeit: false,
+    scheduledAt: null,
+    teamACheckInAt: null,
+    teamBCheckInAt: null,
+    actualStartedAt: null,
+    autoLateSource: null,
     effectiveScoreA: null,
     effectiveScoreB: null,
     winnerTeamId: null,
@@ -2492,6 +2708,11 @@ function createPostseasonSeriesRecord(args: {
     createdBy: args.actorId,
     startedAt: null,
     completedAt: null,
+    scheduledAt: null,
+    revealedAt: null,
+    drawMethod: null,
+    drawSeed: null,
+    drawResult: null,
   };
 }
 
@@ -2672,6 +2893,7 @@ export function generatePostseasonModifiers(
     extraPenaltyGamesForGap: extraPenaltyGames,
     teams,
     notes,
+    draw: null,
   };
 }
 
@@ -2915,12 +3137,485 @@ export function applyPostseasonModifiers(
   return ps;
 }
 
+// ---------------------------------------------------------------------------
+// 포스트시즌 일정 설정 · 팀 체크인 · 자동 지각
+// ---------------------------------------------------------------------------
+
+export interface SetPostseasonScheduleInput {
+  scheduledAt?: unknown;
+  setNumber?: unknown;
+}
+
+export interface PostseasonScheduleOptions {
+  /** 클랜장/부클랜장 등 클랜 관리자 */
+  canManage?: boolean;
+  /** 양 팀 조장 합의 완료 — 조장이 일정을 설정할 때 필요 */
+  captainsAgreed?: boolean;
+}
+
+/** 세트의 유효 예정 시각 = 세트 예정 시각 ?? 시리즈 기본 예정 시각 */
+export function effectivePostseasonScheduledAt(
+  series: Pick<PostseasonSeries, 'scheduledAt'>,
+  set: Pick<PostseasonSetResult, 'scheduledAt'>,
+): string | null {
+  return set.scheduledAt ?? series.scheduledAt ?? null;
+}
+
+/**
+ * 시리즈 또는 개별 세트의 예정 시각(scheduledAt) 설정·수정.
+ *  - 클랜 관리자(canManage) 또는 양 팀 조장 합의(captainsAgreed) 시 해당 팀 조장만 허용
+ *  - setNumber 생략 시 시리즈 기본 예정 시각, 지정 시 해당 세트 예정 시각
+ *  - scheduledAt: ISO 8601 또는 KST 로컬 시각 문자열, null/'' 이면 해제
+ */
+export function setPostseasonSchedule(
+  league: LeagueState,
+  ps: PostseasonState,
+  seriesId: string,
+  input: SetPostseasonScheduleInput,
+  actorId: string,
+  now: string,
+  options: PostseasonScheduleOptions = {},
+): PostseasonSeries {
+  const series = findPostseasonSeries(ps, seriesId);
+  if (series.status === 'COMPLETED') {
+    throw new LeagueError('SERIES_COMPLETED', '종료된 시리즈의 예정 시각은 수정할 수 없습니다.');
+  }
+  const teamA = league.teams.find((entry) => entry.id === series.teamAId);
+  const teamB = league.teams.find((entry) => entry.id === series.teamBId);
+  const isCaptain = actorId === teamA?.captainId || actorId === teamB?.captainId;
+  const allowed = options.canManage === true || (isCaptain && options.captainsAgreed === true);
+  if (!allowed) {
+    throw new LeagueError(
+      'FORBIDDEN',
+      '포스트시즌 일정은 클랜 관리자(클랜장/부클랜장)가 설정합니다. (조장은 양 팀 합의 시 설정 가능)',
+    );
+  }
+  const scheduledAt = normalizePostseasonDateTime(input.scheduledAt, '예정 시각');
+  const rawSetNumber = input.setNumber;
+  if (rawSetNumber !== undefined && rawSetNumber !== null && rawSetNumber !== '') {
+    if (
+      typeof rawSetNumber !== 'number' ||
+      !Number.isInteger(rawSetNumber) ||
+      rawSetNumber < 1 ||
+      rawSetNumber > series.maxSets
+    ) {
+      throw new LeagueError('INVALID_SET_NUMBER', `세트 번호는 1~${series.maxSets} 사이의 정수여야 합니다.`);
+    }
+    const set = series.sets.find((entry) => entry.setNumber === rawSetNumber);
+    if (!set) throw new LeagueError('SET_NOT_FOUND', '존재하지 않는 세트입니다.');
+    if (set.status === 'completed') {
+      throw new LeagueError('INVALID_STATUS', '이미 결과가 입력된 세트의 예정 시각은 수정할 수 없습니다.');
+    }
+    set.scheduledAt = scheduledAt;
+  } else {
+    series.scheduledAt = scheduledAt;
+  }
+  ps.updatedAt = now;
+  return series;
+}
+
+export interface CheckInPostseasonSetInput {
+  teamId?: unknown;
+  checkedInAt?: unknown;
+}
+
+export interface CheckInPostseasonSetOptions {
+  canManage?: boolean;
+}
+
+export interface CheckInPostseasonSetResult {
+  series: PostseasonSeries;
+  set: PostseasonSetResult;
+  teamId: string;
+  checkedInAt: string;
+  /** 예정 시각 대비 이 체크인의 지각 분 (예정 시각 없으면 null) */
+  lateMinutes: number | null;
+  /** '일정 미설정' | '정상' | '지각 7분 (-100점)' | '지각 18분 (탈주패)' */
+  lateLabel: string;
+}
+
+/**
+ * 팀 체크인 시각 기록 — 팀 소속 조장/멤버(또는 클랜 관리자).
+ *  - checkedInAt 생략 시 now, KST 로컬 입력도 허용
+ *  - 첫 체크인 시각을 유지한다 (이미 체크인했으면 그대로)
+ *  - 양 팀이 모두 체크인하면 actualStartedAt = 더 늦은 체크인 시각
+ *  - 예정 시각이 있고 5분 이상 늦었으면 lateMinutes·lateLabel 을 자동 산출해 반환
+ */
+export function checkInPostseasonSet(
+  league: LeagueState,
+  ps: PostseasonState,
+  seriesId: string,
+  setNumber: unknown,
+  input: CheckInPostseasonSetInput,
+  actorId: string,
+  now: string,
+  options: CheckInPostseasonSetOptions = {},
+): CheckInPostseasonSetResult {
+  const series = findPostseasonSeries(ps, seriesId);
+  if (series.status === 'COMPLETED') {
+    throw new LeagueError('SERIES_COMPLETED', '종료된 시리즈는 체크인할 수 없습니다.');
+  }
+  if (typeof setNumber !== 'number' || !Number.isInteger(setNumber) || setNumber < 1 || setNumber > series.maxSets) {
+    throw new LeagueError('SET_NOT_FOUND', `세트 번호는 1~${series.maxSets} 사이의 정수여야 합니다.`);
+  }
+  const set = series.sets.find((entry) => entry.setNumber === setNumber);
+  if (!set) throw new LeagueError('SET_NOT_FOUND', '존재하지 않는 세트입니다.');
+  if (set.status === 'completed') {
+    throw new LeagueError('INVALID_STATUS', '이미 결과가 입력된 세트는 체크인할 수 없습니다.');
+  }
+  const teamId = typeof input.teamId === 'string' ? input.teamId : '';
+  if (teamId !== series.teamAId && teamId !== series.teamBId) {
+    throw new LeagueError('INVALID_INPUT', '이 시리즈에 출전하는 두 조 중 하나만 체크인할 수 있습니다.');
+  }
+  const team = league.teams.find((entry) => entry.id === teamId);
+  if (!team) throw new LeagueError('TEAM_NOT_FOUND', '존재하지 않는 팀입니다.');
+  const isTeamMember = team.captainId === actorId || team.members.some((member) => member.userId === actorId);
+  if (!isTeamMember && options.canManage !== true) {
+    throw new LeagueError('FORBIDDEN', `'${team.name}' 조 소속 선수(조장·멤버) 또는 클랜 관리자만 체크인할 수 있습니다.`);
+  }
+  const rawTime =
+    input.checkedInAt === undefined || input.checkedInAt === null || input.checkedInAt === ''
+      ? now
+      : input.checkedInAt;
+  const checkedInAt = normalizePostseasonDateTime(rawTime, '체크인 시각');
+  if (checkedInAt === null) throw new LeagueError('INVALID_INPUT', '체크인 시각이 올바르지 않습니다.');
+  const isTeamA = teamId === series.teamAId;
+  if (isTeamA) {
+    if (!set.teamACheckInAt) set.teamACheckInAt = checkedInAt;
+  } else if (!set.teamBCheckInAt) {
+    set.teamBCheckInAt = checkedInAt;
+  }
+  const a = set.teamACheckInAt ?? null;
+  const b = set.teamBCheckInAt ?? null;
+  if (a && b) {
+    set.actualStartedAt = Date.parse(a) >= Date.parse(b) ? a : b;
+  }
+  ps.updatedAt = now;
+  const recordedAt = (isTeamA ? set.teamACheckInAt : set.teamBCheckInAt) ?? checkedInAt;
+  const scheduledAt = effectivePostseasonScheduledAt(series, set);
+  const lateMinutes = calculateLateMinutes(scheduledAt, recordedAt);
+  return {
+    series,
+    set,
+    teamId,
+    checkedInAt: recordedAt,
+    lateMinutes,
+    lateLabel: scheduledAt ? formatPostseasonLateLabel(lateMinutes) : '일정 미설정',
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 베네핏/패널티 세트 추첨 — 사다리타기 / 핀볼 (시드 기반 재현 가능)
+// ---------------------------------------------------------------------------
+
+function drawSeedHash(seed: string): number {
+  let hash = 2166136261 >>> 0;
+  for (let index = 0; index < seed.length; index += 1) {
+    hash ^= seed.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+function normalizeDrawSeed(value: unknown, allowGenerate: boolean): string | null {
+  if (value === undefined || value === null) {
+    if (!allowGenerate) return null;
+    return generateDrawSeed();
+  }
+  if (typeof value !== 'string') {
+    throw new LeagueError('INVALID_INPUT', '추첨 시드(seed)는 문자열이어야 합니다.');
+  }
+  const trimmed = value.trim().toLowerCase();
+  if (trimmed.length === 0) {
+    if (allowGenerate) return generateDrawSeed();
+    return null;
+  }
+  if (trimmed.length > 64 || !/^[a-z0-9_-]+$/.test(trimmed)) {
+    throw new LeagueError('INVALID_INPUT', '추첨 시드(seed)는 1~64자의 영문·숫자·-·_ 만 사용할 수 있습니다.');
+  }
+  return trimmed;
+}
+
+/** 무작위 16자리 hex 시드 생성 (서버·데모 기본값) */
+export function generateDrawSeed(): string {
+  const a = Math.floor(Math.random() * 0xffffffff) >>> 0;
+  const b = Math.floor(Math.random() * 0xffffffff) >>> 0;
+  return `${a.toString(16).padStart(8, '0')}${b.toString(16).padStart(8, '0')}`;
+}
+
+interface DrawTarget {
+  teamId: string;
+  teamName: string;
+  rank: number;
+  kind: 'benefit' | 'penalty';
+  count: number;
+}
+
+function drawTargetsFor(series: PostseasonSeries, modifiers: PostseasonModifiers): DrawTarget[] {
+  const slots = series.regularSets;
+  const sorted = [...modifiers.teams].sort((a, b) => a.rank - b.rank || a.teamId.localeCompare(b.teamId));
+  const targets: DrawTarget[] = [];
+  for (const team of sorted) {
+    if (team.rank === 1 && team.benefitPoints !== 0) {
+      targets.push({ teamId: team.teamId, teamName: team.teamName, rank: team.rank, kind: 'benefit', count: Math.min(slots, 2) });
+    } else if (team.rank === 3 && team.penaltyPoints !== 0) {
+      const count = Math.min(slots, 3 + Math.max(0, modifiers.extraPenaltyGamesForGap ?? 0));
+      targets.push({ teamId: team.teamId, teamName: team.teamName, rank: team.rank, kind: 'penalty', count });
+    }
+  }
+  return targets;
+}
+
+function ladderRowsFor(slots: number): number {
+  return Math.max(5, Math.min(8, slots + 1));
+}
+
+function pinballRowsFor(slots: number): number {
+  return Math.max(5, Math.min(8, slots + 2));
+}
+
+function generateLadderBoard(slots: number, rows: number, rng: Rng): PostseasonDrawRung[] {
+  const rungs: PostseasonDrawRung[] = [];
+  for (let row = 0; row < rows; row += 1) {
+    let col = 0;
+    while (col < slots - 1) {
+      const roll = rng();
+      if (roll < 0.34) {
+        rungs.push({ row, col });
+        col += 2; // 한 행에 인접한 가로줄은 놓지 않는다
+      } else {
+        col += 1;
+      }
+    }
+  }
+  return rungs;
+}
+
+function ladderEndCol(rungs: PostseasonDrawRung[], rows: number, slots: number, startCol: number): number {
+  let col = startCol;
+  for (let row = 0; row < rows; row += 1) {
+    if (rungs.some((r) => r.row === row && r.col === col)) {
+      col += 1;
+    } else if (rungs.some((r) => r.row === row && r.col === col - 1)) {
+      col -= 1;
+    }
+  }
+  return Math.max(0, Math.min(slots - 1, col));
+}
+
+function shuffledSlots(slots: number, rng: Rng): number[] {
+  const order = Array.from({ length: slots }, (_, index) => index);
+  for (let i = order.length - 1; i > 0; i -= 1) {
+    const raw = rng();
+    const safe = Number.isFinite(raw) ? Math.min(Math.max(raw, 0), 0.999999999) : 0;
+    const j = Math.floor(safe * (i + 1));
+    const tmp = order[i]!;
+    order[i] = order[j]!;
+    order[j] = tmp;
+  }
+  return order;
+}
+
+function pinballPathToEnd(
+  slots: number,
+  rows: number,
+  rng: Rng,
+  endCol: number,
+): { startCol: number; points: { x: number; y: number }[] } {
+  const xOf = (c: number): number => (c + 0.5) / slots;
+  // 도착 열에서 거슬러 올라가며 각 행의 바운스 경로를 만든다 (경계에서는 안쪽으로만 튕김)
+  const cols: number[] = [endCol];
+  let col = endCol;
+  for (let row = rows - 1; row >= 0; row -= 1) {
+    let prev: number;
+    if (col <= 0) prev = Math.min(slots - 1, 1);
+    else if (col >= slots - 1) prev = Math.max(0, slots - 2);
+    else prev = rng() < 0.5 ? col - 1 : col + 1;
+    cols.unshift(prev);
+    col = prev;
+  }
+  const points: { x: number; y: number }[] = [{ x: xOf(cols[0]!), y: 0 }];
+  for (let row = 0; row < rows; row += 1) {
+    points.push({ x: xOf(cols[row]!), y: (row + 1) / (rows + 1) });
+  }
+  points.push({ x: xOf(cols[rows]!), y: 1 });
+  return { startCol: cols[0]!, points };
+}
+
+/**
+ * 베네핏/패널티 세트 추첨 결과를 결정적으로 생성한다 (순수 — 상태 변경 없음).
+ *  - 1등조: 랜덤 2게임 +100점, 3등조: 랜덤 3게임 -100점 (2등조와 100점 차당 +1게임)
+ *  - 사다리타기(ladder): slots 개 세로줄 + 시드 기반 가로줄. 출발 슬롯 → 도착 슬롯 = 세트 번호
+ *  - 핀볼(pinball): 상단 낙하 → 핀 바운스 경로 → 하단 세트 슬롯
+ *  - 같은 시드·같은 방식이면 항상 같은 결과 (재생 검증용 데이터 포함)
+ */
+export function generateBenefitDraw(
+  series: PostseasonSeries,
+  modifiers: PostseasonModifiers,
+  method: PostseasonDrawMethod,
+  seed?: string,
+): PostseasonBenefitDraw {
+  if (method !== 'ladder' && method !== 'pinball') {
+    throw new LeagueError('INVALID_INPUT', "추첨 방식(method)은 'ladder' 또는 'pinball' 이어야 합니다.");
+  }
+  const finalSeed = normalizeDrawSeed(seed, true)!;
+  const rng = createSeededRng(drawSeedHash(finalSeed));
+  const slots = Math.max(1, series.regularSets);
+  const slotLabels = Array.from({ length: slots }, (_, index) => index + 1);
+  const targets = drawTargetsFor(series, modifiers);
+  const teams: PostseasonDrawTeamResult[] = targets.map((target) => ({
+    teamId: target.teamId,
+    teamName: target.teamName,
+    rank: target.rank,
+    benefitSetNumbers: [],
+    penaltySetNumbers: [],
+  }));
+
+  if (method === 'ladder') {
+    const rows = ladderRowsFor(slots);
+    const rungs = generateLadderBoard(slots, rows, rng);
+    const paths: PostseasonDrawPath[] = [];
+    targets.forEach((target) => {
+      const order = shuffledSlots(slots, rng);
+      const taken: number[] = [];
+      for (const startCol of order) {
+        if (taken.length >= target.count) break;
+        const endCol = ladderEndCol(rungs, rows, slots, startCol);
+        if (taken.includes(endCol)) continue;
+        taken.push(endCol);
+        paths.push({
+          teamId: target.teamId,
+          teamName: target.teamName,
+          kind: target.kind,
+          startCol,
+          endCol,
+          setNumber: endCol + 1,
+          points: [],
+        });
+      }
+      const result = teams.find((entry) => entry.teamId === target.teamId)!;
+      const setNumbers = taken.map((col) => col + 1).sort((a, b) => a - b);
+      if (target.kind === 'benefit') result.benefitSetNumbers = setNumbers;
+      else result.penaltySetNumbers = setNumbers;
+    });
+    return {
+      method,
+      seed: finalSeed,
+      seriesId: series.id,
+      slots,
+      teams,
+      ladderData: { method: 'ladder', slots, rows, rungs, paths, slotLabels },
+      pinballData: null,
+      drawnAt: null,
+      drawnBy: null,
+    };
+  }
+
+  const rows = pinballRowsFor(slots);
+  const pegs: { x: number; y: number }[] = [];
+  for (let row = 0; row < rows; row += 1) {
+    for (let col = 0; col < slots; col += 1) {
+      pegs.push({ x: (col + 0.5) / slots, y: (row + 1) / (rows + 1) });
+    }
+  }
+  const paths: PostseasonDrawPath[] = [];
+  targets.forEach((target) => {
+    // 도착 세트(열)를 먼저 셔플로 중복 없이 뽑고, 각 도착 열로 떨어지는 핀볼 경로를 시드 RNG 로 만든다
+    const order = shuffledSlots(slots, rng);
+    const picks = order.slice(0, target.count);
+    for (const endCol of picks) {
+      const bounce = pinballPathToEnd(slots, rows, rng, endCol);
+      paths.push({
+        teamId: target.teamId,
+        teamName: target.teamName,
+        kind: target.kind,
+        startCol: bounce.startCol,
+        endCol,
+        setNumber: endCol + 1,
+        points: bounce.points,
+      });
+    }
+    const result = teams.find((entry) => entry.teamId === target.teamId)!;
+    const setNumbers = picks.map((col) => col + 1).sort((a, b) => a - b);
+    if (target.kind === 'benefit') result.benefitSetNumbers = setNumbers;
+    else result.penaltySetNumbers = setNumbers;
+  });
+  return {
+    method,
+    seed: finalSeed,
+    seriesId: series.id,
+    slots,
+    teams,
+    ladderData: null,
+    pinballData: { method: 'pinball', slots, rows, pegs, paths, slotLabels },
+    drawnAt: null,
+    drawnBy: null,
+  };
+}
+
+export interface DrawPostseasonBenefitInput {
+  method?: unknown;
+  seed?: unknown;
+}
+
+/**
+ * 베네핏/패널티 세트 추첨 실행 (클랜 관리자) — 시드 기반 결과를 저장하고
+ * 추첨된 세트 번호를 modifiers.teams 에 반영한다. 이미 적용된 상태면 세트 결과를 소급 재계산한다.
+ * 이후 applyPostseasonModifiers(..., { applied: true }) 로 확정 적용한다.
+ */
+export function drawPostseasonBenefit(
+  league: LeagueState,
+  ps: PostseasonState,
+  seriesId: string,
+  input: DrawPostseasonBenefitInput,
+  actorId: string,
+  now: string,
+): PostseasonModifiers {
+  const series = findPostseasonSeries(ps, seriesId);
+  if (!ps.modifiers) {
+    ps.modifiers = generatePostseasonModifiers(league, { maxSets: ps.maxSets, hasAceMatch: ps.hasAceMatch }, now);
+  }
+  const modifiers = ps.modifiers;
+  const method = input.method;
+  if (method !== 'ladder' && method !== 'pinball') {
+    throw new LeagueError('INVALID_INPUT', "추첨 방식(method)은 'ladder' 또는 'pinball' 이어야 합니다.");
+  }
+  const seed = normalizeDrawSeed(input.seed, false) ?? undefined;
+  const draw = generateBenefitDraw(series, modifiers, method, seed);
+  draw.drawnAt = now;
+  draw.drawnBy = actorId;
+  for (const entry of draw.teams) {
+    const target = modifiers.teams.find((team) => team.teamId === entry.teamId);
+    if (!target) continue;
+    target.benefitSetNumbers = [...entry.benefitSetNumbers];
+    target.penaltySetNumbers = [...entry.penaltySetNumbers];
+  }
+  modifiers.draw = draw;
+  modifiers.updatedAt = now;
+  series.drawMethod = draw.method;
+  series.drawSeed = draw.seed;
+  series.drawResult = draw;
+  if (modifiers.applied) {
+    for (const s of ps.series) {
+      for (const set of s.sets) {
+        if (set.status === 'completed') recomputeCompletedSet(ps, s, set);
+      }
+      if (s.status !== 'COMPLETED') {
+        recomputeSeriesWins(s);
+        const completedNow = updateSeriesOutcome(s, now);
+        if (completedNow) advancePostseasonBracket(league, ps, s, actorId, now);
+      }
+    }
+  }
+  ps.updatedAt = now;
+  return modifiers;
+}
+
 export interface SubmitPostseasonLineupInput {
   teamId?: unknown;
   sets?: unknown;
   acePlayerIds?: unknown;
 }
-
 export interface SubmitPostseasonLineupOptions {
   /** 클랜장/부클랜장은 조장 대리로 엔트리를 제출할 수 있다 */
   canManage?: boolean;
@@ -3075,11 +3770,15 @@ export function submitPostseasonLineup(
     updatedAt: now,
   };
   series.lineups = [...series.lineups.filter((entry) => entry.teamId !== teamId), lineup];
+  const bothLineupsSubmitted =
+    series.lineups.some((entry) => entry.teamId === series.teamAId) &&
+    series.lineups.some((entry) => entry.teamId === series.teamBId);
+  // 블라인드 엔트리: 양 팀이 모두 제출하는 순간 동시 공개 시각을 기록한다
+  if (bothLineupsSubmitted && !series.revealedAt) {
+    series.revealedAt = now;
+  }
   if (series.status === 'SCHEDULED') {
-    const both =
-      series.lineups.some((entry) => entry.teamId === series.teamAId) &&
-      series.lineups.some((entry) => entry.teamId === series.teamBId);
-    if (both) {
+    if (bothLineupsSubmitted) {
       series.status = 'IN_PROGRESS';
       series.startedAt = series.startedAt ?? now;
     }
@@ -3095,6 +3794,8 @@ export interface RecordPostseasonSetInput {
   adjustmentB?: unknown;
   lateMinutes?: unknown;
   lateTeamId?: unknown;
+  /** 실제 세트 시작 시각(ISO 또는 KST 로컬 입력) — 생략 시 체크인 시각으로 산출 */
+  actualStartedAt?: unknown;
   note?: unknown;
 }
 
@@ -3144,22 +3845,60 @@ export function recordPostseasonSetResult(
     }
   }
 
-  let lateMinutes: number | null = null;
-  if (input.lateMinutes !== undefined && input.lateMinutes !== null && input.lateMinutes !== '') {
-    lateMinutes = validatePostseasonInteger(input.lateMinutes, 0, 300, '지각 시간(분)');
+  if (input.actualStartedAt !== undefined && input.actualStartedAt !== null && input.actualStartedAt !== '') {
+    set.actualStartedAt = normalizePostseasonDateTime(input.actualStartedAt, '실제 시작 시각');
+  } else if (set.teamACheckInAt && set.teamBCheckInAt && !set.actualStartedAt) {
+    set.actualStartedAt = Date.parse(set.teamACheckInAt) >= Date.parse(set.teamBCheckInAt) ? set.teamACheckInAt : set.teamBCheckInAt;
   }
+
+  let lateMinutes: number | null = null;
   let lateTeamId: string | null = null;
   let lateAdjustment = 0;
   let lateForfeit = false;
-  if (lateMinutes !== null && lateMinutes > 0) {
-    if (input.lateTeamId !== series.teamAId && input.lateTeamId !== series.teamBId) {
-      throw new LeagueError('INVALID_INPUT', '지각한 팀(lateTeamId)을 이 시리즈의 두 조 중에서 지정해야 합니다.');
+  let autoLateSource: PostseasonAutoLateSource | null = null;
+  const manualLateProvided = input.lateMinutes !== undefined && input.lateMinutes !== null && input.lateMinutes !== '';
+  if (manualLateProvided) {
+    // 수동 입력 우선 (0 이면 지각 없음으로 고정, autoLateSource = 'manual')
+    lateMinutes = validatePostseasonInteger(input.lateMinutes, 0, 300, '지각 시간(분)');
+    autoLateSource = 'manual';
+    if (lateMinutes > 0) {
+      if (input.lateTeamId !== series.teamAId && input.lateTeamId !== series.teamBId) {
+        throw new LeagueError('INVALID_INPUT', '지각한 팀(lateTeamId)을 이 시리즈의 두 조 중에서 지정해야 합니다.');
+      }
+      lateTeamId = input.lateTeamId;
+      if (lateMinutes >= POSTSEASON_LATE_FORFEIT_MINUTES) {
+        lateForfeit = true;
+      } else if (lateMinutes >= POSTSEASON_LATE_PENALTY_MINUTES) {
+        lateAdjustment = POSTSEASON_LATE_PENALTY_POINTS;
+      }
     }
-    lateTeamId = input.lateTeamId;
-    if (lateMinutes >= POSTSEASON_LATE_FORFEIT_MINUTES) {
-      lateForfeit = true;
-    } else if (lateMinutes >= POSTSEASON_LATE_PENALTY_MINUTES) {
-      lateAdjustment = POSTSEASON_LATE_PENALTY_POINTS;
+  } else {
+    // 수동 값이 없으면 예정 시각 + 체크인/실제 시작 시각으로 자동 산출
+    const scheduledAt = effectivePostseasonScheduledAt(series, set);
+    const arrivalA = set.teamACheckInAt ?? set.actualStartedAt ?? null;
+    const arrivalB = set.teamBCheckInAt ?? set.actualStartedAt ?? null;
+    const lateA = calculateLateMinutes(scheduledAt, arrivalA);
+    const lateB = calculateLateMinutes(scheduledAt, arrivalB);
+    const candidates: { teamId: string; minutes: number }[] = [];
+    if (lateA !== null) candidates.push({ teamId: series.teamAId, minutes: lateA });
+    if (lateB !== null) candidates.push({ teamId: series.teamBId, minutes: lateB });
+    if (candidates.length > 0) {
+      autoLateSource = 'checkin';
+      // 두 팀 모두 늦으면 더 늦은 팀 기준 (같으면 팀 A) — 양 팀 지각 내역은 view 의 lateTeamA/lateTeamB 로 확인
+      let worst = candidates[0]!;
+      for (const candidate of candidates.slice(1)) {
+        if (candidate.minutes > worst.minutes) worst = candidate;
+      }
+      lateMinutes = worst.minutes;
+      if (lateMinutes >= POSTSEASON_LATE_FORFEIT_MINUTES) {
+        lateTeamId = worst.teamId;
+        lateForfeit = true;
+      } else if (lateMinutes >= POSTSEASON_LATE_PENALTY_MINUTES) {
+        lateTeamId = worst.teamId;
+        lateAdjustment = POSTSEASON_LATE_PENALTY_POINTS;
+      } else {
+        lateTeamId = null;
+      }
     }
   }
 
@@ -3172,6 +3911,7 @@ export function recordPostseasonSetResult(
   set.lateTeamId = lateTeamId;
   set.lateAdjustment = lateAdjustment;
   set.lateForfeit = lateForfeit;
+  set.autoLateSource = autoLateSource;
   set.recordedBy = actorId;
   set.recordedAt = now;
   set.note = sanitizeOneLine(typeof input.note === 'string' ? input.note : '', 120);
@@ -3228,6 +3968,10 @@ export interface PostseasonLineupView {
   warnings: string[];
   /** 조회자가 이 조의 조장이거나 클랜 관리자면 true (시리즈 종료 전까지) */
   canSubmit: boolean;
+  /** 블라인드 엔트리: 상대 팀 제출 전이라 조회자에게 선수 명단이 마스킹된 경우 true */
+  hidden: boolean;
+  /** 양 팀 제출 완료(또는 강제 공개)로 엔트리가 공개된 상태인지 */
+  isRevealed: boolean;
 }
 
 export interface PostseasonSetView {
@@ -3246,6 +3990,19 @@ export interface PostseasonSetView {
   lateTeamName: string | null;
   lateAdjustment: number;
   lateForfeit: boolean;
+  /** 이 세트의 유효 예정 시각(세트 예정 ?? 시리즈 기본 예정) */
+  scheduledAt: string | null;
+  /** 세트에 직접 지정된 예정 시각(시리즈 기본값과 구분) */
+  ownScheduledAt: string | null;
+  teamACheckInAt: string | null;
+  teamBCheckInAt: string | null;
+  actualStartedAt: string | null;
+  autoLateSource: PostseasonAutoLateSource | null;
+  /** 팀 A/B 별 지각 내역(체크인 기준·수동 기록 반영) */
+  lateTeamA: PostseasonTeamLateView;
+  lateTeamB: PostseasonTeamLateView;
+  /** 자동 지각 미리보기 (`정상` / `지각 7분 (-100점)` / `지각 18분 (탈주패)` 등) */
+  latePreview: PostseasonLatePreview;
   effectiveScoreA: number | null;
   effectiveScoreB: number | null;
   winnerTeamId: string | null;
@@ -3291,6 +4048,15 @@ export interface PostseasonSeriesView {
   createdAt: string;
   startedAt: string | null;
   completedAt: string | null;
+  /** 시리즈 기본 예정 시각(ISO) — 미설정이면 null */
+  scheduledAt: string | null;
+  /** 양 팀 엔트리 동시 공개 시각(ISO) */
+  revealedAt: string | null;
+  /** 양 팀 제출 완료(또는 강제 공개)로 엔트리가 공개된 상태인지 */
+  isRevealed: boolean;
+  /** 마지막 베네핏/패널티 세트 추첨 방식·시드 (없으면 null) */
+  drawMethod: PostseasonDrawMethod | null;
+  drawSeed: string | null;
 }
 
 export interface PostseasonView {
@@ -3324,6 +4090,8 @@ export interface PostseasonView {
 export interface PostseasonViewOptions {
   viewerId?: string | null;
   viewerRole?: ClanRole | null;
+  /** 현재 시각(ISO) — 예정 시각이 지난 미체크인 팀의 잠정 지각 미리보기 계산에 사용 */
+  now?: string;
 }
 
 function buildEligibility(league: LeagueState, minGames: number, allowIneligible: boolean): PostseasonEligibilityRow[] {
@@ -3362,6 +4130,7 @@ function emptyLineupView(
   teamName: string,
   canSubmit: boolean,
   regularSets: number,
+  isRevealed: boolean,
 ): PostseasonLineupView {
   return {
     teamId,
@@ -3378,6 +4147,182 @@ function emptyLineupView(
     duplicatePlayers: [],
     warnings: [`${regularSets}개 세트 엔트리가 아직 제출되지 않았습니다.`],
     canSubmit,
+    hidden: false,
+    isRevealed,
+  };
+}
+
+/** 팀별 지각 내역(체크인 기준 + 기록된 지각 결과) */
+function teamLateViewOf(args: {
+  teamId: string;
+  teamName: string;
+  checkInAt: string | null;
+  actualStartedAt: string | null;
+  scheduledAt: string | null;
+  nowIso: string;
+  nowMs: number;
+  status: 'scheduled' | 'completed';
+  lateMinutes: number | null;
+  lateTeamId: string | null;
+  lateAdjustment: number;
+  lateForfeit: boolean;
+}): PostseasonTeamLateView {
+  const { teamId, teamName, checkInAt, actualStartedAt, scheduledAt, nowIso, nowMs, status } = args;
+  const schedMs = scheduledAt ? Date.parse(scheduledAt) : NaN;
+  const schedValid = scheduledAt !== null && Number.isFinite(schedMs);
+  let arrivedAt: string | null = checkInAt;
+  let provisional = false;
+  if (!arrivedAt) {
+    if (status === 'completed') {
+      arrivedAt = actualStartedAt;
+    } else if (schedValid && Number.isFinite(nowMs) && nowMs > schedMs) {
+      arrivedAt = nowIso;
+      provisional = true;
+    }
+  }
+  let minutes = schedValid && arrivedAt ? calculateLateMinutes(scheduledAt, arrivedAt) : null;
+  let verdict: PostseasonLateVerdict | null = minutes === null ? null : evaluatePostseasonLate(minutes).verdict;
+  let adjustment = 0;
+  let forfeit = false;
+  let label: string;
+  if (status === 'completed') {
+    if (args.lateTeamId === teamId && args.lateMinutes !== null) {
+      minutes = args.lateMinutes;
+      const evaluated = evaluatePostseasonLate(minutes);
+      verdict = evaluated.verdict;
+      adjustment = args.lateAdjustment;
+      forfeit = args.lateForfeit;
+      label = evaluated.label;
+    } else {
+      adjustment = 0;
+      forfeit = false;
+      if (minutes === null) {
+        verdict = null;
+        label = '지각 없음';
+      } else {
+        verdict = evaluatePostseasonLate(minutes).verdict;
+        label = minutes >= POSTSEASON_LATE_PENALTY_MINUTES ? `지각 ${minutes}분` : '정상';
+      }
+    }
+  } else if (minutes === null) {
+    label = '체크인 전';
+  } else {
+    const evaluated = evaluatePostseasonLate(minutes);
+    verdict = evaluated.verdict;
+    adjustment = evaluated.adjustment;
+    forfeit = evaluated.forfeit;
+    label = evaluated.label;
+  }
+  return {
+    teamId,
+    teamName,
+    checkInAt,
+    arrivedAt,
+    lateMinutes: minutes,
+    verdict,
+    adjustment,
+    forfeit,
+    provisional,
+    label,
+  };
+}
+
+/** 세트 단위 자동 지각 미리보기 (`정상` / `지각 7분 (-100점)` / `지각 18분 (탈주패)`) */
+function buildLatePreview(args: {
+  series: PostseasonSeries;
+  set: PostseasonSetResult;
+  scheduledAt: string | null;
+  teamA: PostseasonTeamLateView;
+  teamB: PostseasonTeamLateView;
+}): PostseasonLatePreview {
+  const { series, set, scheduledAt, teamA, teamB } = args;
+  const nameOf = (teamId: string | null): string | null =>
+    teamId === series.teamAId ? series.teamAName : teamId === series.teamBId ? series.teamBName : null;
+  const provisional = teamA.provisional || teamB.provisional;
+  if (set.status === 'completed') {
+    const source: PostseasonAutoLateSource | null = set.autoLateSource ?? (set.lateMinutes !== null ? 'manual' : null);
+    const lateTeamId = set.lateTeamId ?? null;
+    const minutes = set.lateMinutes;
+    return {
+      source,
+      lateTeamId,
+      lateTeamName: nameOf(lateTeamId),
+      lateMinutes: minutes,
+      adjustment: set.lateAdjustment,
+      forfeit: set.lateForfeit,
+      provisional: false,
+      label: minutes === null ? '지각 없음' : formatPostseasonLateLabel(minutes),
+      teamA,
+      teamB,
+    };
+  }
+  if (!scheduledAt) {
+    return {
+      source: null,
+      lateTeamId: null,
+      lateTeamName: null,
+      lateMinutes: null,
+      adjustment: 0,
+      forfeit: false,
+      provisional,
+      label: '일정 미설정',
+      teamA,
+      teamB,
+    };
+  }
+  const candidates: { teamId: string; teamName: string; minutes: number }[] = [];
+  if (teamA.lateMinutes !== null) {
+    candidates.push({ teamId: teamA.teamId, teamName: teamA.teamName, minutes: teamA.lateMinutes });
+  }
+  if (teamB.lateMinutes !== null) {
+    candidates.push({ teamId: teamB.teamId, teamName: teamB.teamName, minutes: teamB.lateMinutes });
+  }
+  const anyoneCheckedIn = Boolean(set.teamACheckInAt || set.teamBCheckInAt);
+  if (candidates.length === 0) {
+    return {
+      source: null,
+      lateTeamId: null,
+      lateTeamName: null,
+      lateMinutes: null,
+      adjustment: 0,
+      forfeit: false,
+      provisional,
+      label: '체크인 대기',
+      teamA,
+      teamB,
+    };
+  }
+  let worst = candidates[0]!;
+  for (const candidate of candidates.slice(1)) {
+    if (candidate.minutes > worst.minutes) worst = candidate;
+  }
+  if (!anyoneCheckedIn && worst.minutes < POSTSEASON_LATE_PENALTY_MINUTES) {
+    return {
+      source: null,
+      lateTeamId: null,
+      lateTeamName: null,
+      lateMinutes: null,
+      adjustment: 0,
+      forfeit: false,
+      provisional,
+      label: '체크인 대기',
+      teamA,
+      teamB,
+    };
+  }
+  const evaluated = evaluatePostseasonLate(worst.minutes);
+  const penalized = evaluated.verdict !== 'normal';
+  return {
+    source: 'checkin',
+    lateTeamId: penalized ? worst.teamId : null,
+    lateTeamName: penalized ? worst.teamName : null,
+    lateMinutes: worst.minutes,
+    adjustment: evaluated.adjustment,
+    forfeit: evaluated.forfeit,
+    provisional,
+    label: evaluated.label,
+    teamA,
+    teamB,
   };
 }
 
@@ -3429,12 +4374,44 @@ export function buildPostseasonView(
   const eligibility = buildEligibility(league, ps.minGamesForPostseason, ps.allowIneligiblePlayers);
   const eligibilityByUser = new Map(eligibility.map((row) => [row.userId, row]));
   const memberName = (userId: string): string => eligibilityByUser.get(userId)?.nickname ?? nicknameOf(league, userId);
+  const nowIso = options.now ?? new Date().toISOString();
+  const nowMs = Date.parse(nowIso);
 
   const seriesViews: PostseasonSeriesView[] = ps.series.map((series) => {
+    const bothLineupsSubmitted =
+      series.lineups.some((entry) => entry.teamId === series.teamAId) &&
+      series.lineups.some((entry) => entry.teamId === series.teamBId);
+    // 양 팀 제출 완료 또는 revealedAt 기록 시 동시 공개
+    const isRevealed = Boolean(series.revealedAt) || bothLineupsSubmitted;
     const lineupViewFor = (teamId: string, teamName: string): PostseasonLineupView => {
       const canSubmit = (canManage || myCaptainTeamIds.includes(teamId)) && series.status !== 'COMPLETED';
       const lineup = series.lineups.find((entry) => entry.teamId === teamId);
-      if (!lineup) return emptyLineupView(teamId, teamName, canSubmit, series.regularSets);
+      if (!lineup) return emptyLineupView(teamId, teamName, canSubmit, series.regularSets, isRevealed);
+      const team = league.teams.find((entry) => entry.id === teamId);
+      const viewerOnTeam =
+        viewerId !== null &&
+        (team?.captainId === viewerId || (team?.members.some((member) => member.userId === viewerId) ?? false));
+      // 블라인드 엔트리: 양 팀 제출 전에는 본인 조원·관리자만 볼 수 있고, 상대 조회자에게는 명단을 완전히 마스킹
+      if (!isRevealed && !canManage && !viewerOnTeam) {
+        return {
+          teamId,
+          teamName,
+          submitted: true,
+          submittedBy: null,
+          submittedByName: null,
+          proxy: lineup.proxy,
+          submittedAt: lineup.submittedAt,
+          updatedAt: lineup.updatedAt,
+          sets: [],
+          acePlayerIds: [],
+          acePlayerNames: [],
+          duplicatePlayers: [],
+          warnings: [],
+          canSubmit,
+          hidden: true,
+          isRevealed: false,
+        };
+      }
       const warnings: string[] = [];
       const sets: PostseasonLineupSetView[] = lineup.sets.map((entry) => {
         const ineligibleNames = entry.playerIds
@@ -3498,6 +4475,8 @@ export function buildPostseasonView(
         duplicatePlayers,
         warnings,
         canSubmit,
+        hidden: false,
+        isRevealed,
       };
     };
 
@@ -3518,32 +4497,73 @@ export function buildPostseasonView(
     const teamNameById = (teamId: string | null): string | null =>
       teamId === series.teamAId ? series.teamAName : teamId === series.teamBId ? series.teamBName : null;
     const aceSet = series.sets.find((entry) => entry.isAceMatch);
-    const sets: PostseasonSetView[] = series.sets.map((set) => ({
-      setNumber: set.setNumber,
-      isAceMatch: set.isAceMatch,
-      label: set.isAceMatch ? '에결' : `세트 ${set.setNumber}`,
-      status: set.status,
-      scoreA: set.scoreA,
-      scoreB: set.scoreB,
-      adjustmentA: set.adjustmentA,
-      adjustmentB: set.adjustmentB,
-      modifierAdjustmentA: set.modifierAdjustmentA,
-      modifierAdjustmentB: set.modifierAdjustmentB,
-      lateMinutes: set.lateMinutes,
-      lateTeamId: set.lateTeamId,
-      lateTeamName: teamNameById(set.lateTeamId),
-      lateAdjustment: set.lateAdjustment,
-      lateForfeit: set.lateForfeit,
-      effectiveScoreA: set.effectiveScoreA,
-      effectiveScoreB: set.effectiveScoreB,
-      winnerTeamId: set.winnerTeamId,
-      winnerTeamName: teamNameById(set.winnerTeamId),
-      teamAPlayers: playersForSet(series.teamAId, set),
-      teamBPlayers: playersForSet(series.teamBId, set),
-      recordedBy: set.recordedBy,
-      recordedAt: set.recordedAt,
-      note: set.note,
-    }));
+    const sets: PostseasonSetView[] = series.sets.map((set) => {
+      const effectiveScheduledAt = effectivePostseasonScheduledAt(series, set);
+      const lateTeamA = teamLateViewOf({
+        teamId: series.teamAId,
+        teamName: series.teamAName,
+        checkInAt: set.teamACheckInAt ?? null,
+        actualStartedAt: set.actualStartedAt ?? null,
+        scheduledAt: effectiveScheduledAt,
+        nowIso,
+        nowMs,
+        status: set.status,
+        lateMinutes: set.lateMinutes,
+        lateTeamId: set.lateTeamId,
+        lateAdjustment: set.lateAdjustment,
+        lateForfeit: set.lateForfeit,
+      });
+      const lateTeamB = teamLateViewOf({
+        teamId: series.teamBId,
+        teamName: series.teamBName,
+        checkInAt: set.teamBCheckInAt ?? null,
+        actualStartedAt: set.actualStartedAt ?? null,
+        scheduledAt: effectiveScheduledAt,
+        nowIso,
+        nowMs,
+        status: set.status,
+        lateMinutes: set.lateMinutes,
+        lateTeamId: set.lateTeamId,
+        lateAdjustment: set.lateAdjustment,
+        lateForfeit: set.lateForfeit,
+      });
+      const latePreview = buildLatePreview({ series, set, scheduledAt: effectiveScheduledAt, teamA: lateTeamA, teamB: lateTeamB });
+      return {
+        setNumber: set.setNumber,
+        isAceMatch: set.isAceMatch,
+        label: set.isAceMatch ? '에결' : `세트 ${set.setNumber}`,
+        status: set.status,
+        scoreA: set.scoreA,
+        scoreB: set.scoreB,
+        adjustmentA: set.adjustmentA,
+        adjustmentB: set.adjustmentB,
+        modifierAdjustmentA: set.modifierAdjustmentA,
+        modifierAdjustmentB: set.modifierAdjustmentB,
+        lateMinutes: set.lateMinutes,
+        lateTeamId: set.lateTeamId,
+        lateTeamName: teamNameById(set.lateTeamId),
+        lateAdjustment: set.lateAdjustment,
+        lateForfeit: set.lateForfeit,
+        scheduledAt: effectiveScheduledAt,
+        ownScheduledAt: set.scheduledAt ?? null,
+        teamACheckInAt: set.teamACheckInAt ?? null,
+        teamBCheckInAt: set.teamBCheckInAt ?? null,
+        actualStartedAt: set.actualStartedAt ?? null,
+        autoLateSource: set.autoLateSource ?? null,
+        lateTeamA,
+        lateTeamB,
+        latePreview,
+        effectiveScoreA: set.effectiveScoreA,
+        effectiveScoreB: set.effectiveScoreB,
+        winnerTeamId: set.winnerTeamId,
+        winnerTeamName: teamNameById(set.winnerTeamId),
+        teamAPlayers: playersForSet(series.teamAId, set),
+        teamBPlayers: playersForSet(series.teamBId, set),
+        recordedBy: set.recordedBy,
+        recordedAt: set.recordedAt,
+        note: set.note,
+      };
+    });
     return {
       id: series.id,
       leagueId: series.leagueId,
@@ -3577,6 +4597,11 @@ export function buildPostseasonView(
       createdAt: series.createdAt,
       startedAt: series.startedAt,
       completedAt: series.completedAt,
+      scheduledAt: series.scheduledAt ?? null,
+      revealedAt: series.revealedAt ?? null,
+      isRevealed,
+      drawMethod: series.drawMethod ?? ps.modifiers?.draw?.method ?? null,
+      drawSeed: series.drawSeed ?? ps.modifiers?.draw?.seed ?? null,
     };
   });
 
@@ -3596,7 +4621,7 @@ export function buildPostseasonView(
     voiceChatRequired: ps.voiceChatRequired,
     voiceChatNotice: POSTSEASON_VOICE_CHAT_NOTICE,
     series: seriesViews,
-    modifiers: ps.modifiers,
+    modifiers: ps.modifiers ? { ...ps.modifiers, draw: ps.modifiers.draw ?? null } : null,
     eligibility,
     championTeamId: ps.championTeamId,
     championTeamName: ps.championTeamName,

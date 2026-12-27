@@ -15,6 +15,10 @@
 --   4. clan_postseason_lineups — 조장이 제출한 세트별 2인 페어 + 에결 멤버 엔트리
 --   5. 인덱스 · 체크 제약 · RLS(authenticated 읽기 전용, 쓰기는 게임 서버 service role)
 --   6. 검증 쿼리 주석
+--   7. 일정·체크인·자동 지각 · 블라인드 엔트리 동시 공개 · 사다리/핀볼 추첨 확장 컬럼
+--      - clan_postseason_series.scheduled_at / revealed_at / draw_method / draw_seed / draw_result_json
+--      - clan_postseason_sets.scheduled_at / team_a_checkin_at / team_b_checkin_at /
+--        actual_started_at / auto_late_source
 --
 -- 적용 방법
 --   psql "$SUPABASE_DB_URL" -f apps/server/sql/005_postseason.sql
@@ -124,6 +128,11 @@ create table if not exists public.clan_postseason_series (
   created_at timestamptz not null default now(),
   started_at timestamptz,
   completed_at timestamptz,
+  scheduled_at timestamptz,                                 -- 시리즈 기본 예정 시각 (KST 입력 → UTC 저장)
+  revealed_at timestamptz,                                  -- 양 팀 엔트리 동시 공개 시각 (양 팀 제출 순간 자동 기록)
+  draw_method text check (draw_method is null or draw_method in ('ladder', 'pinball')),
+  draw_seed text check (draw_seed is null or char_length(draw_seed) <= 64),
+  draw_result_json jsonb,                                   -- 사다리/핀볼 시드 기반 추첨 결과 (재생 검증용)
   check (team_a_id <> team_b_id),
   check (wins_required <= regular_sets),
   check (regular_sets = case when has_ace_match then max_sets - 1 else max_sets end),
@@ -176,6 +185,11 @@ create table if not exists public.clan_postseason_sets (
   recorded_by uuid references public.profiles(id) on delete set null,
   recorded_at timestamptz,
   note text not null default '' check (char_length(note) <= 120),
+  scheduled_at timestamptz,                                 -- 세트 예정 시각 (없으면 시리즈 scheduled_at)
+  team_a_checkin_at timestamptz,                            -- 팀 A 체크인 시각
+  team_b_checkin_at timestamptz,                            -- 팀 B 체크인 시각
+  actual_started_at timestamptz,                            -- 실제 세트 시작 시각 (양 팀 체크인 중 더 늦은 시각)
+  auto_late_source text check (auto_late_source is null or auto_late_source in ('checkin', 'manual')),
   unique (series_id, set_number),
   check (status <> 'completed' or (score_a is not null and score_b is not null)),
   check (not late_forfeit or (late_team_id is not null and late_minutes is not null and late_minutes >= 15)),
@@ -279,7 +293,72 @@ create policy clan_postseason_lineups_select_authenticated
 -- (clans.invite_code 예외는 003_clans_and_leagues.sql 그대로 유지)
 
 -- -----------------------------------------------------------------------------
--- 6. RLS · 제약 검증 주석 (적용 후 Supabase SQL Editor에서 확인)
+-- 7. 일정·체크인·자동 지각 · 블라인드 엔트리 동시 공개 · 사다리/핀볼 추첨 확장
+--    (기존 005 가 이미 적용된 DB 에도 안전하게 컬럼을 더한다. 재실행 안전)
+-- -----------------------------------------------------------------------------
+
+alter table public.clan_postseason_series
+  add column if not exists scheduled_at timestamptz;
+alter table public.clan_postseason_series
+  add column if not exists revealed_at timestamptz;
+alter table public.clan_postseason_series
+  add column if not exists draw_method text;
+alter table public.clan_postseason_series
+  add column if not exists draw_seed text;
+alter table public.clan_postseason_series
+  add column if not exists draw_result_json jsonb;
+
+alter table public.clan_postseason_series
+  drop constraint if exists clan_postseason_series_draw_method_check;
+alter table public.clan_postseason_series
+  add constraint clan_postseason_series_draw_method_check
+  check (draw_method is null or draw_method in ('ladder', 'pinball'));
+alter table public.clan_postseason_series
+  drop constraint if exists clan_postseason_series_draw_seed_check;
+alter table public.clan_postseason_series
+  add constraint clan_postseason_series_draw_seed_check
+  check (draw_seed is null or char_length(draw_seed) <= 64);
+
+alter table public.clan_postseason_sets
+  add column if not exists scheduled_at timestamptz;
+alter table public.clan_postseason_sets
+  add column if not exists team_a_checkin_at timestamptz;
+alter table public.clan_postseason_sets
+  add column if not exists team_b_checkin_at timestamptz;
+alter table public.clan_postseason_sets
+  add column if not exists actual_started_at timestamptz;
+alter table public.clan_postseason_sets
+  add column if not exists auto_late_source text;
+
+alter table public.clan_postseason_sets
+  drop constraint if exists clan_postseason_sets_auto_late_source_check;
+alter table public.clan_postseason_sets
+  add constraint clan_postseason_sets_auto_late_source_check
+  check (auto_late_source is null or auto_late_source in ('checkin', 'manual'));
+
+comment on column public.clan_postseason_series.scheduled_at is
+  '시리즈 기본 예정 시각(UTC 저장). POST /leagues/:leagueId/postseason/:seriesId/schedule 의 scheduledAt(KST 또는 ISO 8601)을 정규화해 저장한다. 세트에 별도 scheduled_at 이 있으면 세트 값이 우선.';
+comment on column public.clan_postseason_series.revealed_at is
+  '블라인드 엔트리 동시 공개 시각. 양 팀 엔트리가 모두 제출되는 순간 자동 기록되며, 그 전까지 상대 팀 조회자에게는 sets/ace_player_ids 를 빈 배열로 마스킹해 응답한다.';
+comment on column public.clan_postseason_series.draw_method is
+  '베네핏/패널티 세트 추첨 방식: ladder(사다리타기) | pinball(핀볼). POST .../modifiers/draw 로 저장.';
+comment on column public.clan_postseason_series.draw_seed is
+  '추첨 시드(1~64자 영문·숫자·-·_). 같은 시드·같은 방식이면 항상 같은 세트가 나와 누구나 재생 검증할 수 있다.';
+comment on column public.clan_postseason_series.draw_result_json is
+  '사다리 가로줄(ladderData) / 핀볼 핀·경로(pinballData) · 팀별 당첨 세트(benefitSetNumbers, penaltySetNumbers) · drawnAt/drawnBy JSON.';
+comment on column public.clan_postseason_sets.scheduled_at is
+  '세트 예정 시각(UTC). 없으면 시리즈 scheduled_at 을 기본값으로 사용한다.';
+comment on column public.clan_postseason_sets.team_a_checkin_at is
+  '팀 A 체크인 시각. POST .../sets/:setNumber/checkin 으로 해당 조 조장/멤버(또는 관리자)가 기록한다 (첫 체크인 유지).';
+comment on column public.clan_postseason_sets.team_b_checkin_at is
+  '팀 B 체크인 시각.';
+comment on column public.clan_postseason_sets.actual_started_at is
+  '실제 세트 시작 시각 — 양 팀 체크인 시 더 늦은 체크인 시각으로 자동 기록. 자동 지각 계산의 도착 시각 기준.';
+comment on column public.clan_postseason_sets.auto_late_source is
+  '지각 산출 출처: checkin(예정 시각 + 체크인/실제 시작 시각 자동 계산) | manual(관리자 수동 입력 우선). NULL 이면 지각 산정 없음.';
+
+-- -----------------------------------------------------------------------------
+-- 8. RLS · 제약 검증 주석 (적용 후 Supabase SQL Editor에서 확인)
 -- -----------------------------------------------------------------------------
 -- [6.1] 새 테이블 3개 RLS 활성화 확인 (모두 rowsecurity = true 기대)
 --   select relname, relrowsecurity from pg_class
@@ -303,11 +382,13 @@ create policy clan_postseason_lineups_select_authenticated
 --             'postseason_champion_team_id','postseason_champion_team_name'))
 --       or (table_name = 'clan_postseason_series' and column_name in (
 --             'format_key','format_label','max_sets','wins_required','has_ace_match',
---             'regular_sets','voice_chat_required','wins_a','wins_b','winner_team_id'))
+--             'regular_sets','voice_chat_required','wins_a','wins_b','winner_team_id',
+--             'scheduled_at','revealed_at','draw_method','draw_seed','draw_result_json'))
 --       or (table_name = 'clan_postseason_sets' and column_name in (
 --             'set_number','is_ace_match','adjustment_a','adjustment_b',
 --             'modifier_adjustment_a','modifier_adjustment_b','late_minutes','late_team_id',
---             'late_adjustment','late_forfeit','effective_score_a','effective_score_b'))
+--             'late_adjustment','late_forfeit','effective_score_a','effective_score_b',
+--             'scheduled_at','team_a_checkin_at','team_b_checkin_at','actual_started_at','auto_late_source'))
 --       or (table_name = 'clan_postseason_lineups' and column_name in (
 --             'sets_json','ace_player_ids','ace_player_names','submitted_by','proxy')))
 --   order by table_name, column_name;
@@ -318,6 +399,8 @@ create policy clan_postseason_lineups_select_authenticated
 --     'clan_postseason_series_check',
 --     'clan_postseason_sets_check',
 --     'clan_postseason_sets_status_check',
+--     'clan_postseason_sets_auto_late_source_check',
+--     'clan_postseason_series_draw_method_check',
 --     'clan_leagues_postseason_status_check'
 --   );
 --
@@ -330,10 +413,17 @@ create policy clan_postseason_lineups_select_authenticated
 --   where l.id = '<league uuid>'
 --   order by s.round, s.created_at;
 --
--- [6.6] 세트별 보정·지각 반영 확인 예시
+-- [6.6] 세트별 보정·지각·체크인 반영 확인 예시
 --   select set_number, is_ace_match, score_a, score_b,
---          adjustment_a, modifier_adjustment_a, late_minutes, late_forfeit,
+--          adjustment_a, modifier_adjustment_a, late_minutes, late_forfeit, auto_late_source,
+--          scheduled_at, team_a_checkin_at, team_b_checkin_at, actual_started_at,
 --          effective_score_a, effective_score_b, winner_team_id
 --   from public.clan_postseason_sets
 --   where series_id = '<series uuid>'
 --   order by set_number;
+--
+-- [6.7] 블라인드 엔트리 공개·추첨 결과 확인 예시
+--   select id, scheduled_at, revealed_at, draw_method, draw_seed, draw_result_json
+--   from public.clan_postseason_series
+--   where league_id = '<league uuid>'
+--   order by round, created_at;
