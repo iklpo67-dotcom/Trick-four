@@ -74,7 +74,16 @@ export type LeagueErrorCode =
   | 'LEAGUE_ENDED'
   | 'SAME_TEAM_MATCH'
   | 'PARTNER_LIMIT_EXCEEDED'
-  | 'MAX_GAMES_REACHED';
+  | 'MAX_GAMES_REACHED'
+  | 'POSTSEASON_NOT_STARTED'
+  | 'POSTSEASON_ALREADY_STARTED'
+  | 'SERIES_NOT_FOUND'
+  | 'SERIES_COMPLETED'
+  | 'SET_NOT_FOUND'
+  | 'INVALID_SET_NUMBER'
+  | 'DUPLICATE_SET_PLAYER'
+  | 'INELIGIBLE_PLAYER'
+  | 'ACE_NOT_ALLOWED';
 
 export type PartnerLimitMode = 'block' | 'penalty';
 export type MaxGamesMode = 'block' | 'penalty';
@@ -2185,5 +2194,1416 @@ export function buildLeagueDetail(state: LeagueState, options: LeagueViewOptions
     myTeamId: myTeam?.id ?? null,
     myTeamName: myTeam?.name ?? null,
     canManage: viewerRole === 'leader' || viewerRole === 'officer',
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 7단계 — 포스트시즌 조장 엔트리(라인업) 선별 · 세트/에결 시리즈 · 지각/베네핏/패널티
+// ---------------------------------------------------------------------------
+
+export const POSTSEASON_MIN_GAMES_DEFAULT = 7;
+export const POSTSEASON_LATE_PENALTY_MINUTES = 5;
+export const POSTSEASON_LATE_PENALTY_POINTS = -100;
+export const POSTSEASON_LATE_FORFEIT_MINUTES = 15;
+export const POSTSEASON_BENEFIT_POINTS = 100;
+export const POSTSEASON_PENALTY_POINTS = -100;
+export const POSTSEASON_CUSTOM_DEFAULT_MAX_SETS = 5;
+export const POSTSEASON_CUSTOM_DEFAULT_WINS_REQUIRED = 3;
+export const POSTSEASON_BANNED_COMBOS_MEMO = '2개 조합 금지';
+export const POSTSEASON_VOICE_CHAT_NOTICE =
+  '포스트시즌은 화공(화상·음성 공유) 필수입니다. 양 팀 모두 화공에 참여해야 경기를 진행할 수 있습니다.';
+
+export type PostseasonStatus = 'ACTIVE' | 'COMPLETED';
+export type PostseasonSeriesStatus = 'SCHEDULED' | 'IN_PROGRESS' | 'COMPLETED';
+export type PostseasonRoundStage = 'semifinal' | 'final';
+
+/** 세트 결과 레코드 (원점수 + 수동 보정 + 자동 베네핏/패널티 + 지각 판정) */
+export interface PostseasonSetResult {
+  setNumber: number;
+  /** 에결(에이스 결정전) 세트 여부 — 정규 세트 동점 시 승부를 가른다 */
+  isAceMatch: boolean;
+  status: 'scheduled' | 'completed';
+  scoreA: number | null;
+  scoreB: number | null;
+  /** 관리자가 입력한 수동 베네핏/패널티 보정 (예: ±100) */
+  adjustmentA: number;
+  adjustmentB: number;
+  /** 적용된 포스트시즌 베네핏/패널티 자동 보정 */
+  modifierAdjustmentA: number;
+  modifierAdjustmentB: number;
+  /** 지각 시간(분). 5분 이상 -100점, 15분 이상 탈주패 */
+  lateMinutes: number | null;
+  lateTeamId: string | null;
+  lateAdjustment: number;
+  lateForfeit: boolean;
+  effectiveScoreA: number | null;
+  effectiveScoreB: number | null;
+  winnerTeamId: string | null;
+  recordedBy: string | null;
+  recordedAt: string | null;
+  note: string;
+}
+
+export interface PostseasonLineupSet {
+  setNumber: number;
+  playerIds: string[];
+  playerNames: string[];
+}
+
+/** 조장이 제출한 팀 엔트리 — 세트별 2인 페어 + (에결 포맷이면) 에결 멤버 */
+export interface PostseasonLineup {
+  teamId: string;
+  sets: PostseasonLineupSet[];
+  acePlayerIds: string[];
+  acePlayerNames: string[];
+  submittedBy: string;
+  submittedByName: string;
+  /** 조장이 아닌 클랜 관리자(클랜장/부클랜장)가 대리 제출했는지 */
+  proxy: boolean;
+  submittedAt: string;
+  updatedAt: string;
+}
+
+export interface PostseasonSeries {
+  id: string;
+  leagueId: string;
+  /** 1-based 라운드 (1 = 준결승/결승, 2 = 결승) */
+  round: number;
+  totalRounds: number;
+  stage: PostseasonRoundStage;
+  title: string;
+  teamAId: string;
+  teamBId: string;
+  teamARank: number;
+  teamBRank: number;
+  teamAName: string;
+  teamBName: string;
+  formatKey: PostseasonFormat['key'];
+  formatLabel: string;
+  maxSets: number;
+  winsRequired: number;
+  hasAceMatch: boolean;
+  /** 에결이 있으면 maxSets - 1, 없으면 maxSets */
+  regularSets: number;
+  voiceChatRequired: boolean;
+  status: PostseasonSeriesStatus;
+  winsA: number;
+  winsB: number;
+  sets: PostseasonSetResult[];
+  lineups: PostseasonLineup[];
+  winnerTeamId: string | null;
+  createdAt: string;
+  createdBy: string;
+  startedAt: string | null;
+  completedAt: string | null;
+}
+
+export interface PostseasonTeamModifier {
+  teamId: string;
+  teamName: string;
+  rank: number;
+  /** 랜덤 +100 베네핏 적용 세트 번호 (1-based) — 1등조 */
+  benefitSetNumbers: number[];
+  benefitPoints: number;
+  /** 랜덤 -100 패널티 적용 세트 번호 — 3등조 */
+  penaltySetNumbers: number[];
+  penaltyPoints: number;
+  /** 모든 경기 -100 패널티 — 4개 조 이상 진행 시 꼴등조 */
+  allGamesPenalty: number;
+  /** 1등조: 2개 조합 금지 메모 */
+  bannedCombosMemo: string;
+  note: string;
+}
+
+export interface PostseasonModifiers {
+  applied: boolean;
+  appliedAt: string | null;
+  appliedBy: string | null;
+  generatedAt: string;
+  updatedAt: string;
+  /** 3등조 추가 패널티 산정에 쓴 2등조-3등조 규정 승점 차 */
+  secondThirdGapPoints: number | null;
+  extraPenaltyGamesForGap: number;
+  teams: PostseasonTeamModifier[];
+  notes: string[];
+}
+
+/** 리그별 포스트시즌 상태 (ClanStore 스냅샷의 postseason[leagueId] 에 영속화) */
+export interface PostseasonState {
+  leagueId: string;
+  status: PostseasonStatus;
+  formatKey: PostseasonFormat['key'];
+  formatLabel: string;
+  maxSets: number;
+  winsRequired: number;
+  hasAceMatch: boolean;
+  regularSets: number;
+  minGamesForPostseason: number;
+  allowIneligiblePlayers: boolean;
+  /** false(기본) = 시리즈 내 동일 멤버 중복 출전 차단, true = 허용(경고 표시) */
+  allowDuplicateSetPlayers: boolean;
+  voiceChatRequired: boolean;
+  series: PostseasonSeries[];
+  modifiers: PostseasonModifiers | null;
+  championTeamId: string | null;
+  championTeamName: string | null;
+  startedBy: string;
+  startedAt: string;
+  updatedAt: string;
+}
+
+export interface StartPostseasonOptions {
+  maxSets?: unknown;
+  winsRequired?: unknown;
+  hasAceMatch?: unknown;
+  minGamesForPostseason?: unknown;
+  allowIneligiblePlayers?: unknown;
+  allowDuplicateSetPlayers?: unknown;
+  voiceChatRequired?: unknown;
+  rng?: () => number;
+}
+
+interface ResolvedPostseasonFormat {
+  format: PostseasonFormat;
+  key: PostseasonFormat['key'];
+  label: string;
+  maxSets: number;
+  winsRequired: number;
+  hasAceMatch: boolean;
+  regularSets: number;
+  custom: boolean;
+}
+
+function validatePostseasonInteger(value: unknown, min: number, max: number, label: string): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < min || value > max) {
+    throw new LeagueError('INVALID_INPUT', `${label} 값이 올바르지 않습니다. (${min}~${max} 정수)`);
+  }
+  return value;
+}
+
+/** 리그 참가 인원 기준 자동 포맷 + 관리자 오버라이드(커스텀 판수/선승/에결)를 확정한다 */
+export function resolvePostseasonFormat(league: LeagueState, options: StartPostseasonOptions = {}): ResolvedPostseasonFormat {
+  const format = getPostseasonFormat(league.participants.length);
+  let maxSets = format.games ?? POSTSEASON_CUSTOM_DEFAULT_MAX_SETS;
+  let winsRequired = format.winsNeeded ?? POSTSEASON_CUSTOM_DEFAULT_WINS_REQUIRED;
+  let hasAceMatch = format.aceMatch;
+  let custom = format.custom;
+  if (options.maxSets !== undefined && options.maxSets !== null) {
+    maxSets = validatePostseasonInteger(options.maxSets, 1, 15, '포스트시즌 판수(maxSets)');
+    custom = true;
+  }
+  if (options.winsRequired !== undefined && options.winsRequired !== null) {
+    winsRequired = validatePostseasonInteger(options.winsRequired, 1, maxSets, '포스트시즌 선승 수(winsRequired)');
+    custom = true;
+  }
+  if (options.hasAceMatch !== undefined && options.hasAceMatch !== null) {
+    if (typeof options.hasAceMatch !== 'boolean') {
+      throw new LeagueError('INVALID_INPUT', '에결 여부(hasAceMatch)는 true/false 여야 합니다.');
+    }
+    hasAceMatch = options.hasAceMatch;
+    custom = true;
+  }
+  const regularSets = hasAceMatch ? maxSets - 1 : maxSets;
+  if (regularSets < 1) {
+    throw new LeagueError('INVALID_INPUT', '에결이 있는 포맷은 총 판수가 2판 이상이어야 합니다.');
+  }
+  if (winsRequired > regularSets) {
+    throw new LeagueError('INVALID_INPUT', `선승 수(${winsRequired})는 정규 세트 수(${regularSets}) 이하여야 합니다.`);
+  }
+  const label = `${custom ? '커스텀 ' : ''}${maxSets}판 ${winsRequired}선${hasAceMatch ? ' + 에결 O' : ''}`;
+  return { format, key: custom ? 'custom' : format.key, label, maxSets, winsRequired, hasAceMatch, regularSets, custom };
+}
+
+function emptyPostseasonSet(setNumber: number, isAceMatch: boolean): PostseasonSetResult {
+  return {
+    setNumber,
+    isAceMatch,
+    status: 'scheduled',
+    scoreA: null,
+    scoreB: null,
+    adjustmentA: 0,
+    adjustmentB: 0,
+    modifierAdjustmentA: 0,
+    modifierAdjustmentB: 0,
+    lateMinutes: null,
+    lateTeamId: null,
+    lateAdjustment: 0,
+    lateForfeit: false,
+    effectiveScoreA: null,
+    effectiveScoreB: null,
+    winnerTeamId: null,
+    recordedBy: null,
+    recordedAt: null,
+    note: '',
+  };
+}
+
+interface SeriesSeed {
+  teamId: string;
+  name: string;
+  rank: number;
+}
+
+function createPostseasonSeriesRecord(args: {
+  league: LeagueState;
+  ps: Pick<PostseasonState, 'maxSets' | 'winsRequired' | 'hasAceMatch' | 'regularSets' | 'formatKey' | 'formatLabel' | 'voiceChatRequired'>;
+  id: string;
+  round: number;
+  totalRounds: number;
+  stage: PostseasonRoundStage;
+  title: string;
+  teamA: SeriesSeed;
+  teamB: SeriesSeed;
+  actorId: string;
+  now: string;
+}): PostseasonSeries {
+  const { league, ps } = args;
+  const sets: PostseasonSetResult[] = [];
+  for (let n = 1; n <= ps.maxSets; n += 1) {
+    sets.push(emptyPostseasonSet(n, ps.hasAceMatch && n === ps.maxSets));
+  }
+  return {
+    id: args.id,
+    leagueId: league.id,
+    round: args.round,
+    totalRounds: args.totalRounds,
+    stage: args.stage,
+    title: args.title,
+    teamAId: args.teamA.teamId,
+    teamBId: args.teamB.teamId,
+    teamARank: args.teamA.rank,
+    teamBRank: args.teamB.rank,
+    teamAName: args.teamA.name,
+    teamBName: args.teamB.name,
+    formatKey: ps.formatKey,
+    formatLabel: ps.formatLabel,
+    maxSets: ps.maxSets,
+    winsRequired: ps.winsRequired,
+    hasAceMatch: ps.hasAceMatch,
+    regularSets: ps.regularSets,
+    voiceChatRequired: ps.voiceChatRequired,
+    status: 'SCHEDULED',
+    winsA: 0,
+    winsB: 0,
+    sets,
+    lineups: [],
+    winnerTeamId: null,
+    createdAt: args.now,
+    createdBy: args.actorId,
+    startedAt: null,
+    completedAt: null,
+  };
+}
+
+/**
+ * 포스트시즌 시작 — 정규 리그가 COMPLETED 된 뒤 정규 순위로 대진을 만든다.
+ *  - 2개 조: 결승 1시리즈 (1위 vs 2위)
+ *  - 3개 조: 준결승 (2위 vs 3위) → 결승 (1위 vs 준결승 승자)
+ *  - 4개 조 이상: 준결승 (1위 vs 4위, 2위 vs 3위) → 결승 (승자끼리)
+ * 포맷은 참가 인원 기준 getPostseasonFormat 자동 매핑(13명 미만은 커스텀 기본 5판 3선)이며
+ * options 로 판수/선승/에결/최소 출전 판수/예외/중복 허용을 바꿀 수 있다.
+ */
+export function startPostseason(
+  league: LeagueState,
+  actorId: string,
+  now: string,
+  options: StartPostseasonOptions = {},
+): PostseasonState {
+  if (league.status !== 'COMPLETED') {
+    throw new LeagueError('INVALID_STATUS', '리그가 종료(COMPLETED)된 뒤 포스트시즌을 시작할 수 있습니다.');
+  }
+  if (league.teams.length < 2) {
+    throw new LeagueError('INVALID_STATUS', '포스트시즌을 진행하려면 2개 이상의 조가 필요합니다.');
+  }
+  const resolved = resolvePostseasonFormat(league, options);
+  const minGamesForPostseason =
+    options.minGamesForPostseason === undefined || options.minGamesForPostseason === null
+      ? POSTSEASON_MIN_GAMES_DEFAULT
+      : validatePostseasonInteger(options.minGamesForPostseason, 0, 1000, '최소 출전 판수(minGamesForPostseason)');
+  if (options.allowIneligiblePlayers !== undefined && typeof options.allowIneligiblePlayers !== 'boolean') {
+    throw new LeagueError('INVALID_INPUT', 'allowIneligiblePlayers 는 true/false 여야 합니다.');
+  }
+  if (options.allowDuplicateSetPlayers !== undefined && typeof options.allowDuplicateSetPlayers !== 'boolean') {
+    throw new LeagueError('INVALID_INPUT', 'allowDuplicateSetPlayers 는 true/false 여야 합니다.');
+  }
+  if (options.voiceChatRequired !== undefined && typeof options.voiceChatRequired !== 'boolean') {
+    throw new LeagueError('INVALID_INPUT', 'voiceChatRequired 는 true/false 여야 합니다.');
+  }
+  const ps: PostseasonState = {
+    leagueId: league.id,
+    status: 'ACTIVE',
+    formatKey: resolved.key,
+    formatLabel: resolved.label,
+    maxSets: resolved.maxSets,
+    winsRequired: resolved.winsRequired,
+    hasAceMatch: resolved.hasAceMatch,
+    regularSets: resolved.regularSets,
+    minGamesForPostseason,
+    allowIneligiblePlayers: options.allowIneligiblePlayers === true,
+    allowDuplicateSetPlayers: options.allowDuplicateSetPlayers === true,
+    voiceChatRequired: options.voiceChatRequired !== false,
+    series: [],
+    modifiers: null,
+    championTeamId: null,
+    championTeamName: null,
+    startedBy: actorId,
+    startedAt: now,
+    updatedAt: now,
+  };
+
+  const standings = computeStandings({ ...league, championTeamId: null });
+  const seed = (index: number): SeriesSeed => {
+    const row = standings[index]!;
+    return { teamId: row.teamId, name: row.teamName, rank: row.rank };
+  };
+  const teamCount = standings.length;
+  const totalRounds = teamCount <= 2 ? 1 : 2;
+  const matchups: { aIndex: number; bIndex: number }[] = [];
+  if (teamCount === 2) {
+    matchups.push({ aIndex: 0, bIndex: 1 });
+  } else if (teamCount === 3) {
+    matchups.push({ aIndex: 1, bIndex: 2 });
+  } else {
+    matchups.push({ aIndex: 0, bIndex: 3 });
+    matchups.push({ aIndex: 1, bIndex: 2 });
+  }
+  matchups.forEach((matchup, index) => {
+    const stage: PostseasonRoundStage = totalRounds === 1 ? 'final' : 'semifinal';
+    const title =
+      stage === 'final' ? '포스트시즌 결승' : matchups.length > 1 ? `포스트시즌 준결승 ${index + 1}경기` : '포스트시즌 준결승';
+    ps.series.push(
+      createPostseasonSeriesRecord({
+        league,
+        ps,
+        id: `${league.id}-ps-${index + 1}`,
+        round: 1,
+        totalRounds,
+        stage,
+        title,
+        teamA: seed(matchup.aIndex),
+        teamB: seed(matchup.bIndex),
+        actorId,
+        now,
+      }),
+    );
+  });
+  ps.modifiers = generatePostseasonModifiers(league, { maxSets: ps.maxSets, hasAceMatch: ps.hasAceMatch }, now, options.rng);
+  return ps;
+}
+
+function pickDistinctSetNumbers(pool: number[], count: number, rng: () => number): number[] {
+  const copy = [...pool];
+  const take = Math.max(0, Math.min(copy.length, count));
+  for (let i = 0; i < take; i += 1) {
+    const raw = rng();
+    const safe = Number.isFinite(raw) ? Math.min(Math.max(raw, 0), 0.999999999) : 0;
+    const j = i + Math.floor(safe * (copy.length - i));
+    const tmp = copy[i]!;
+    copy[i] = copy[j]!;
+    copy[j] = tmp;
+  }
+  return copy.slice(0, take).sort((a, b) => a - b);
+}
+
+/**
+ * 순위별 베네핏/패널티 자동 초안.
+ *  - 🥇 1등조: '2개 조합 금지' 메모 + 랜덤 2게임 +100점
+ *  - 🥉 3등조: 랜덤 3게임 -100점 (2등조와 100점 차이당 패널티 +1게임)
+ *  - 4개 조 이상 진행 시 꼴등조: 모든 경기 -100점
+ */
+export function generatePostseasonModifiers(
+  league: LeagueState,
+  params: { maxSets: number; hasAceMatch: boolean },
+  now: string,
+  rng: () => number = Math.random,
+): PostseasonModifiers {
+  const standings = computeStandings({ ...league, championTeamId: null });
+  const regularSets = params.hasAceMatch ? Math.max(1, params.maxSets - 1) : params.maxSets;
+  const pool = Array.from({ length: regularSets }, (_, i) => i + 1);
+  const teamCount = standings.length;
+  const second = standings[1];
+  const third = standings[2];
+  const gap = second && third ? Math.max(0, second.rulePoints - third.rulePoints) : null;
+  const extraPenaltyGames = gap === null ? 0 : Math.floor(gap / 100);
+  const teams: PostseasonTeamModifier[] = standings.map((row) => {
+    const entry: PostseasonTeamModifier = {
+      teamId: row.teamId,
+      teamName: row.teamName,
+      rank: row.rank,
+      benefitSetNumbers: [],
+      benefitPoints: 0,
+      penaltySetNumbers: [],
+      penaltyPoints: 0,
+      allGamesPenalty: 0,
+      bannedCombosMemo: '',
+      note: '',
+    };
+    if (row.rank === 1) {
+      entry.benefitSetNumbers = pickDistinctSetNumbers(pool, 2, rng);
+      entry.benefitPoints = POSTSEASON_BENEFIT_POINTS;
+      entry.bannedCombosMemo = POSTSEASON_BANNED_COMBOS_MEMO;
+      entry.note = `1등조 베네핏: ${POSTSEASON_BANNED_COMBOS_MEMO} + 랜덤 ${entry.benefitSetNumbers.length}게임 +${POSTSEASON_BENEFIT_POINTS}점`;
+    } else if (row.rank === 3) {
+      const count = Math.min(regularSets, 3 + extraPenaltyGames);
+      entry.penaltySetNumbers = pickDistinctSetNumbers(pool, count, rng);
+      entry.penaltyPoints = POSTSEASON_PENALTY_POINTS;
+      entry.note = `3등조 패널티: 랜덤 ${entry.penaltySetNumbers.length}게임 ${POSTSEASON_PENALTY_POINTS}점${
+        extraPenaltyGames > 0 ? ` (2등조와 ${gap}점 차 → ${extraPenaltyGames}게임 추가)` : ''
+      }`;
+    } else if (teamCount >= 4 && row.rank === teamCount) {
+      entry.allGamesPenalty = POSTSEASON_PENALTY_POINTS;
+      entry.note = `꼴등조 패널티: 모든 경기 ${POSTSEASON_PENALTY_POINTS}점`;
+    }
+    return entry;
+  });
+  const notes = [
+    '🥇 1등조: 2개 조합 금지 + 랜덤 2게임 +100점 베네핏',
+    '🥉 3등조: 랜덤 3게임 -100점 (2등조와 100점 차이당 패널티 +1게임)',
+    ...(teamCount >= 4 ? ['4개 조 이상 진행 시 꼴등조: 모든 경기 -100점 패널티'] : []),
+    '클랜 관리자가 확인·수정한 뒤 적용하면 세트 결과에 자동 반영됩니다.',
+  ];
+  return {
+    applied: false,
+    appliedAt: null,
+    appliedBy: null,
+    generatedAt: now,
+    updatedAt: now,
+    secondThirdGapPoints: gap,
+    extraPenaltyGamesForGap: extraPenaltyGames,
+    teams,
+    notes,
+  };
+}
+
+export interface ApplyPostseasonModifiersInput {
+  teams?: unknown;
+  notes?: unknown;
+  applied?: unknown;
+}
+
+function parsePostseasonSetNumberList(value: unknown, maxSets: number, label: string): number[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw new LeagueError('INVALID_INPUT', `${label} 배열이어야 합니다.`);
+  const out: number[] = [];
+  for (const raw of value) {
+    if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > maxSets) {
+      throw new LeagueError('INVALID_INPUT', `${label} 값은 1~${maxSets} 사이의 세트 번호여야 합니다.`);
+    }
+    if (!out.includes(raw)) out.push(raw);
+  }
+  return out.sort((a, b) => a - b);
+}
+
+function modifierAdjustmentForTeam(ps: PostseasonState, teamId: string, setNumber: number): number {
+  const mods = ps.modifiers;
+  if (!mods || !mods.applied) return 0;
+  const team = mods.teams.find((entry) => entry.teamId === teamId);
+  if (!team) return 0;
+  let total = team.allGamesPenalty;
+  if (team.benefitSetNumbers.includes(setNumber)) total += team.benefitPoints;
+  if (team.penaltySetNumbers.includes(setNumber)) total += team.penaltyPoints;
+  return total;
+}
+
+function recomputeCompletedSet(ps: PostseasonState, series: PostseasonSeries, set: PostseasonSetResult): void {
+  set.modifierAdjustmentA = modifierAdjustmentForTeam(ps, series.teamAId, set.setNumber);
+  set.modifierAdjustmentB = modifierAdjustmentForTeam(ps, series.teamBId, set.setNumber);
+  if (set.status !== 'completed' || set.scoreA === null || set.scoreB === null) {
+    set.effectiveScoreA = null;
+    set.effectiveScoreB = null;
+    set.winnerTeamId = null;
+    return;
+  }
+  const lateA = set.lateTeamId === series.teamAId ? set.lateAdjustment : 0;
+  const lateB = set.lateTeamId === series.teamBId ? set.lateAdjustment : 0;
+  const effA = set.scoreA + set.adjustmentA + set.modifierAdjustmentA + lateA;
+  const effB = set.scoreB + set.adjustmentB + set.modifierAdjustmentB + lateB;
+  set.effectiveScoreA = effA;
+  set.effectiveScoreB = effB;
+  if (set.lateForfeit) {
+    set.winnerTeamId = set.lateTeamId === series.teamAId ? series.teamBId : series.teamAId;
+  } else {
+    set.winnerTeamId = effA > effB ? series.teamAId : effB > effA ? series.teamBId : null;
+  }
+}
+
+function recomputeSeriesWins(series: PostseasonSeries): void {
+  const regular = series.sets.filter((s) => !s.isAceMatch);
+  series.winsA = regular.filter((s) => s.status === 'completed' && s.winnerTeamId === series.teamAId).length;
+  series.winsB = regular.filter((s) => s.status === 'completed' && s.winnerTeamId === series.teamBId).length;
+}
+
+function finishSeries(series: PostseasonSeries, winnerTeamId: string | null, now: string): void {
+  series.status = 'COMPLETED';
+  series.winnerTeamId = winnerTeamId;
+  series.completedAt = now;
+}
+
+function seriesAcePending(series: PostseasonSeries): boolean {
+  if (!series.hasAceMatch || series.status === 'COMPLETED') return false;
+  const regular = series.sets.filter((s) => !s.isAceMatch);
+  return (
+    regular.every((s) => s.status === 'completed') &&
+    series.winsA < series.winsRequired &&
+    series.winsB < series.winsRequired &&
+    series.winsA === series.winsB
+  );
+}
+
+/** 세트 결과로 시리즈 승패를 다시 집계한다. 새로 시리즈가 종료되면 true */
+function updateSeriesOutcome(series: PostseasonSeries, now: string): boolean {
+  if (series.status === 'COMPLETED') return false;
+  recomputeSeriesWins(series);
+  const regular = series.sets.filter((s) => !s.isAceMatch);
+  const aceSet = series.sets.find((s) => s.isAceMatch);
+  if (series.winsA >= series.winsRequired) {
+    finishSeries(series, series.teamAId, now);
+    return true;
+  }
+  if (series.winsB >= series.winsRequired) {
+    finishSeries(series, series.teamBId, now);
+    return true;
+  }
+  if (aceSet && aceSet.status === 'completed' && aceSet.winnerTeamId) {
+    finishSeries(series, aceSet.winnerTeamId, now);
+    return true;
+  }
+  if (regular.every((s) => s.status === 'completed')) {
+    if (series.hasAceMatch && series.winsA === series.winsB) return false; // 에결 대기
+    const winner = series.winsA > series.winsB ? series.teamAId : series.winsB > series.winsA ? series.teamBId : null;
+    finishSeries(series, winner, now);
+    return true;
+  }
+  return false;
+}
+
+function advancePostseasonBracket(
+  league: LeagueState,
+  ps: PostseasonState,
+  completedSeries: PostseasonSeries,
+  actorId: string,
+  now: string,
+): void {
+  if (completedSeries.round >= completedSeries.totalRounds) {
+    ps.status = 'COMPLETED';
+    ps.championTeamId = completedSeries.winnerTeamId;
+    ps.championTeamName = completedSeries.winnerTeamId
+      ? completedSeries.winnerTeamId === completedSeries.teamAId
+        ? completedSeries.teamAName
+        : completedSeries.teamBName
+      : null;
+    ps.updatedAt = now;
+    return;
+  }
+  const roundSeries = ps.series.filter((s) => s.round === completedSeries.round);
+  if (!roundSeries.every((s) => s.status === 'COMPLETED' && s.winnerTeamId !== null)) return;
+  if (ps.series.some((s) => s.round === completedSeries.round + 1)) return;
+  const standings = computeStandings({ ...league, championTeamId: null });
+  const rankByTeam = new Map(standings.map((row) => [row.teamId, row]));
+  let finalistIds: string[];
+  if (roundSeries.length === 1) {
+    finalistIds = [standings[0]!.teamId, roundSeries[0]!.winnerTeamId!];
+  } else {
+    finalistIds = roundSeries.map((s) => s.winnerTeamId!);
+  }
+  finalistIds = [...new Set(finalistIds)].sort(
+    (a, b) => (rankByTeam.get(a)?.rank ?? 999) - (rankByTeam.get(b)?.rank ?? 999),
+  );
+  const [aId, bId] = finalistIds;
+  if (!aId || !bId) return;
+  const toSeed = (teamId: string): SeriesSeed => {
+    const row = rankByTeam.get(teamId);
+    return { teamId, name: row?.teamName ?? teamId, rank: row?.rank ?? 0 };
+  };
+  const nextIndex = ps.series.length + 1;
+  ps.series.push(
+    createPostseasonSeriesRecord({
+      league,
+      ps,
+      id: `${league.id}-ps-${nextIndex}`,
+      round: completedSeries.round + 1,
+      totalRounds: completedSeries.totalRounds,
+      stage: 'final',
+      title: '포스트시즌 결승',
+      teamA: toSeed(aId),
+      teamB: toSeed(bId),
+      actorId,
+      now,
+    }),
+  );
+  ps.updatedAt = now;
+}
+
+function findPostseasonSeries(ps: PostseasonState, seriesId: string): PostseasonSeries {
+  const series = ps.series.find((entry) => entry.id === seriesId);
+  if (!series) throw new LeagueError('SERIES_NOT_FOUND', '존재하지 않는 포스트시즌 시리즈입니다.');
+  return series;
+}
+
+/** 순위별 베네핏/패널티 초안을 관리자가 확인·수정해 적용한다 (적용 후 세트 보정 재계산) */
+export function applyPostseasonModifiers(
+  league: LeagueState,
+  ps: PostseasonState,
+  seriesId: string,
+  input: ApplyPostseasonModifiersInput,
+  actorId: string,
+  now: string,
+): PostseasonState {
+  findPostseasonSeries(ps, seriesId);
+  if (!ps.modifiers) {
+    ps.modifiers = generatePostseasonModifiers(league, { maxSets: ps.maxSets, hasAceMatch: ps.hasAceMatch }, now);
+  }
+  const modifiers = ps.modifiers;
+  if (input.teams !== undefined) {
+    if (!Array.isArray(input.teams)) {
+      throw new LeagueError('INVALID_INPUT', '베네핏/패널티 팀 목록(teams)은 배열이어야 합니다.');
+    }
+    for (const raw of input.teams) {
+      if (!raw || typeof raw !== 'object') throw new LeagueError('INVALID_INPUT', '베네핏/패널티 항목이 올바르지 않습니다.');
+      const patch = raw as Record<string, unknown>;
+      const teamId = typeof patch.teamId === 'string' ? patch.teamId : '';
+      const target = modifiers.teams.find((entry) => entry.teamId === teamId);
+      if (!target) throw new LeagueError('INVALID_INPUT', '베네핏/패널티 대상 조를 찾을 수 없습니다.');
+      if (patch.benefitSetNumbers !== undefined) {
+        target.benefitSetNumbers = parsePostseasonSetNumberList(patch.benefitSetNumbers, ps.maxSets, '베네핏 세트 번호');
+      }
+      if (patch.benefitPoints !== undefined) {
+        target.benefitPoints = validatePostseasonInteger(patch.benefitPoints, -100000, 100000, '베네핏 점수');
+      }
+      if (patch.penaltySetNumbers !== undefined) {
+        target.penaltySetNumbers = parsePostseasonSetNumberList(patch.penaltySetNumbers, ps.maxSets, '패널티 세트 번호');
+      }
+      if (patch.penaltyPoints !== undefined) {
+        target.penaltyPoints = validatePostseasonInteger(patch.penaltyPoints, -100000, 100000, '패널티 점수');
+      }
+      if (patch.allGamesPenalty !== undefined) {
+        target.allGamesPenalty = validatePostseasonInteger(patch.allGamesPenalty, -100000, 100000, '전 경기 패널티');
+      }
+      if (patch.bannedCombosMemo !== undefined) {
+        target.bannedCombosMemo = sanitizeOneLine(patch.bannedCombosMemo, 60);
+      }
+      if (patch.note !== undefined) {
+        target.note = sanitizeOneLine(patch.note, 120);
+      }
+    }
+  }
+  if (input.notes !== undefined) {
+    if (!Array.isArray(input.notes)) throw new LeagueError('INVALID_INPUT', '메모(notes)는 문자열 배열이어야 합니다.');
+    modifiers.notes = input.notes
+      .slice(0, 20)
+      .map((entry) => sanitizeOneLine(typeof entry === 'string' ? entry : '', 120))
+      .filter((entry) => entry.length > 0);
+  }
+  modifiers.applied = input.applied === undefined ? true : input.applied === true;
+  modifiers.updatedAt = now;
+  if (modifiers.applied) {
+    modifiers.appliedAt = now;
+    modifiers.appliedBy = actorId;
+  }
+  // 이미 입력된 세트 결과에도 베네핏/패널티를 다시 반영한다
+  for (const series of ps.series) {
+    for (const set of series.sets) {
+      if (set.status === 'completed') recomputeCompletedSet(ps, series, set);
+    }
+    if (series.status !== 'COMPLETED') {
+      recomputeSeriesWins(series);
+      const completedNow = updateSeriesOutcome(series, now);
+      if (completedNow) advancePostseasonBracket(league, ps, series, actorId, now);
+    }
+  }
+  ps.updatedAt = now;
+  return ps;
+}
+
+export interface SubmitPostseasonLineupInput {
+  teamId?: unknown;
+  sets?: unknown;
+  acePlayerIds?: unknown;
+}
+
+export interface SubmitPostseasonLineupOptions {
+  /** 클랜장/부클랜장은 조장 대리로 엔트리를 제출할 수 있다 */
+  canManage?: boolean;
+}
+
+/**
+ * 조장 엔트리(라인업) 제출 — 세트별 2인 페어 + 에결 멤버.
+ *  - 본인 팀 조장 또는 (canManage) 클랜 관리자만 제출(FORBIDDEN)
+ *  - 같은 조 소속 선수만, 같은 세트 2명은 서로 달라야 한다
+ *  - 시리즈 내 동일 멤버 중복 출전: allowDuplicateSetPlayers=false 면 차단, true 면 경고만
+ *  - 최소 출전 판수(minGamesForPostseason) 미달 선수: allowIneligiblePlayers=false 면 차단
+ */
+export function submitPostseasonLineup(
+  league: LeagueState,
+  ps: PostseasonState,
+  seriesId: string,
+  actorId: string,
+  input: SubmitPostseasonLineupInput,
+  now: string,
+  options: SubmitPostseasonLineupOptions = {},
+): PostseasonSeries {
+  const series = findPostseasonSeries(ps, seriesId);
+  if (series.status === 'COMPLETED') {
+    throw new LeagueError('SERIES_COMPLETED', '종료된 시리즈의 엔트리는 수정할 수 없습니다.');
+  }
+  const teamId = typeof input.teamId === 'string' ? input.teamId : '';
+  if (teamId !== series.teamAId && teamId !== series.teamBId) {
+    throw new LeagueError('INVALID_INPUT', '이 시리즈에 출전하는 조의 엔트리만 제출할 수 있습니다.');
+  }
+  const team = league.teams.find((entry) => entry.id === teamId);
+  if (!team) throw new LeagueError('TEAM_NOT_FOUND', '존재하지 않는 팀입니다.');
+  const isCaptain = team.captainId === actorId;
+  if (!isCaptain && options.canManage !== true) {
+    throw new LeagueError('FORBIDDEN', `'${team.name}' 조장만 엔트리를 제출할 수 있습니다. (본인 팀 엔트리만 제출 가능)`);
+  }
+  const memberById = new Map(team.members.map((member) => [member.userId, member]));
+  if (!Array.isArray(input.sets)) {
+    throw new LeagueError('INVALID_INPUT', '세트별 엔트리(sets) 배열이 필요합니다.');
+  }
+  const parsedSets: PostseasonLineupSet[] = [];
+  const seenSetNumbers = new Set<number>();
+  const playerSetNumbers = new Map<string, number[]>();
+  for (const raw of input.sets) {
+    if (!raw || typeof raw !== 'object') throw new LeagueError('INVALID_INPUT', '세트 엔트리 항목이 올바르지 않습니다.');
+    const entry = raw as { setNumber?: unknown; playerIds?: unknown };
+    if (
+      typeof entry.setNumber !== 'number' ||
+      !Number.isInteger(entry.setNumber) ||
+      entry.setNumber < 1 ||
+      entry.setNumber > series.maxSets
+    ) {
+      throw new LeagueError('INVALID_SET_NUMBER', `세트 번호는 1~${series.maxSets} 사이여야 합니다.`);
+    }
+    if (series.hasAceMatch && entry.setNumber === series.maxSets) {
+      throw new LeagueError('INVALID_SET_NUMBER', '에결 세트는 에결 멤버(acePlayerIds)로 지정합니다.');
+    }
+    if (seenSetNumbers.has(entry.setNumber)) {
+      throw new LeagueError('INVALID_INPUT', `${entry.setNumber}세트 엔트리가 중복되었습니다.`);
+    }
+    seenSetNumbers.add(entry.setNumber);
+    if (!Array.isArray(entry.playerIds) || entry.playerIds.length !== 2) {
+      throw new LeagueError('INVALID_INPUT', '각 세트는 같은 조 2인 페어(playerIds 2명)로 지정해야 합니다.');
+    }
+    const [first, second] = entry.playerIds as [unknown, unknown];
+    if (typeof first !== 'string' || typeof second !== 'string') {
+      throw new LeagueError('INVALID_INPUT', '선수 id 는 문자열이어야 합니다.');
+    }
+    if (first === second) {
+      throw new LeagueError('INVALID_INPUT', '같은 세트에 같은 선수를 두 번 넣을 수 없습니다.');
+    }
+    for (const userId of [first, second]) {
+      if (!memberById.has(userId)) {
+        throw new LeagueError('NOT_PARTICIPANT', `'${team.name}' 소속 선수만 엔트리에 넣을 수 있습니다.`);
+      }
+      const list = playerSetNumbers.get(userId) ?? [];
+      list.push(entry.setNumber);
+      playerSetNumbers.set(userId, list);
+    }
+    parsedSets.push({
+      setNumber: entry.setNumber,
+      playerIds: [first, second],
+      playerNames: [memberById.get(first)!.nickname, memberById.get(second)!.nickname],
+    });
+  }
+  parsedSets.sort((a, b) => a.setNumber - b.setNumber);
+
+  // 에결 멤버
+  let acePlayerIds: string[] = [];
+  if (input.acePlayerIds !== undefined && input.acePlayerIds !== null) {
+    if (!Array.isArray(input.acePlayerIds)) {
+      throw new LeagueError('INVALID_INPUT', '에결 멤버(acePlayerIds)는 배열이어야 합니다.');
+    }
+    if (input.acePlayerIds.length > 0 && !series.hasAceMatch) {
+      throw new LeagueError('ACE_NOT_ALLOWED', '이 포맷은 에결이 없어 에결 멤버를 지정할 수 없습니다.');
+    }
+    if (input.acePlayerIds.length > 2) {
+      throw new LeagueError('INVALID_INPUT', '에결 멤버는 최대 2명까지 지정할 수 있습니다.');
+    }
+    for (const raw of input.acePlayerIds) {
+      if (typeof raw !== 'string' || !memberById.has(raw)) {
+        throw new LeagueError('NOT_PARTICIPANT', `'${team.name}' 소속 선수만 에결 멤버로 지정할 수 있습니다.`);
+      }
+      if (acePlayerIds.includes(raw)) {
+        throw new LeagueError('INVALID_INPUT', '같은 선수를 에결 멤버로 두 번 지정할 수 없습니다.');
+      }
+      acePlayerIds.push(raw);
+    }
+  }
+
+  // 시리즈 내 동일 멤버 중복 출전 검사
+  const duplicated: { userId: string; nickname: string; setNumbers: number[] }[] = [];
+  for (const [userId, setNumbers] of playerSetNumbers.entries()) {
+    if (setNumbers.length > 1) {
+      duplicated.push({ userId, nickname: memberById.get(userId)!.nickname, setNumbers });
+    }
+  }
+  if (duplicated.length > 0 && !ps.allowDuplicateSetPlayers) {
+    const desc = duplicated.map((entry) => `${entry.nickname}(${entry.setNumbers.join(', ')}세트)`).join(', ');
+    throw new LeagueError('DUPLICATE_SET_PLAYER', `시리즈 내 동일 멤버 중복 출전은 허용되지 않습니다: ${desc}`);
+  }
+
+  // 최소 출전 판수 자격 검사
+  if (!ps.allowIneligiblePlayers) {
+    const selected = new Set<string>();
+    for (const set of parsedSets) for (const id of set.playerIds) selected.add(id);
+    for (const id of acePlayerIds) selected.add(id);
+    const ineligible: string[] = [];
+    for (const userId of selected) {
+      const gamesPlayed = countPlayerGamesPlayed(league, userId);
+      if (gamesPlayed < ps.minGamesForPostseason) {
+        ineligible.push(`${memberById.get(userId)!.nickname}(${gamesPlayed}/${ps.minGamesForPostseason}판)`);
+      }
+    }
+    if (ineligible.length > 0) {
+      throw new LeagueError(
+        'INELIGIBLE_PLAYER',
+        `최소 출전 ${ps.minGamesForPostseason}판을 채우지 못한 선수는 엔트리에 넣을 수 없습니다: ${ineligible.join(', ')} (관리자 예외 허용 시 가능)`,
+      );
+    }
+  }
+
+  const existing = series.lineups.find((entry) => entry.teamId === teamId);
+  const lineup: PostseasonLineup = {
+    teamId,
+    sets: parsedSets,
+    acePlayerIds,
+    acePlayerNames: acePlayerIds.map((id) => memberById.get(id)!.nickname),
+    submittedBy: actorId,
+    submittedByName: memberById.get(actorId)?.nickname ?? nicknameOf(league, actorId),
+    proxy: !isCaptain,
+    submittedAt: existing?.submittedAt ?? now,
+    updatedAt: now,
+  };
+  series.lineups = [...series.lineups.filter((entry) => entry.teamId !== teamId), lineup];
+  if (series.status === 'SCHEDULED') {
+    const both =
+      series.lineups.some((entry) => entry.teamId === series.teamAId) &&
+      series.lineups.some((entry) => entry.teamId === series.teamBId);
+    if (both) {
+      series.status = 'IN_PROGRESS';
+      series.startedAt = series.startedAt ?? now;
+    }
+  }
+  ps.updatedAt = now;
+  return series;
+}
+
+export interface RecordPostseasonSetInput {
+  scoreA?: unknown;
+  scoreB?: unknown;
+  adjustmentA?: unknown;
+  adjustmentB?: unknown;
+  lateMinutes?: unknown;
+  lateTeamId?: unknown;
+  note?: unknown;
+}
+
+/**
+ * 세트 결과 입력 — 점수 + 베네핏/패널티 보정(±100) + 지각 판정(5분 -100점, 15분 탈주패).
+ * 보정 점수 합산으로 세트 승자를 정하고, winsRequired 선승 시 시리즈를 자동 종료한다.
+ */
+export function recordPostseasonSetResult(
+  league: LeagueState,
+  ps: PostseasonState,
+  seriesId: string,
+  setNumber: unknown,
+  input: RecordPostseasonSetInput,
+  actorId: string,
+  now: string,
+): PostseasonSeries {
+  const series = findPostseasonSeries(ps, seriesId);
+  if (series.status === 'COMPLETED') {
+    throw new LeagueError('SERIES_COMPLETED', '종료된 시리즈의 세트 결과는 수정할 수 없습니다.');
+  }
+  if (typeof setNumber !== 'number' || !Number.isInteger(setNumber) || setNumber < 1 || setNumber > series.maxSets) {
+    throw new LeagueError('SET_NOT_FOUND', `세트 번호는 1~${series.maxSets} 사이의 정수여야 합니다.`);
+  }
+  const set = series.sets.find((entry) => entry.setNumber === setNumber);
+  if (!set) throw new LeagueError('SET_NOT_FOUND', '존재하지 않는 세트입니다.');
+  const parseScore = (value: unknown, label: string): number => {
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > LEAGUE_MATCH_MAX_SCORE) {
+      throw new LeagueError('INVALID_INPUT', `${label} 점수는 0 이상의 정수(최대 ${LEAGUE_MATCH_MAX_SCORE})여야 합니다.`);
+    }
+    return value;
+  };
+  const parseAdjustment = (value: unknown): number => {
+    if (value === undefined || value === null || value === '') return 0;
+    return validatePostseasonInteger(value, -LEAGUE_MATCH_MAX_SCORE, LEAGUE_MATCH_MAX_SCORE, '베네핏/패널티 보정');
+  };
+  const scoreA = parseScore(input.scoreA, '팀 A');
+  const scoreB = parseScore(input.scoreB, '팀 B');
+  const adjustmentA = parseAdjustment(input.adjustmentA);
+  const adjustmentB = parseAdjustment(input.adjustmentB);
+
+  if (set.isAceMatch) {
+    const regular = series.sets.filter((entry) => !entry.isAceMatch);
+    const regularDone = regular.every((entry) => entry.status === 'completed');
+    recomputeSeriesWins(series);
+    if (!regularDone || series.winsA !== series.winsB || series.winsA >= series.winsRequired || series.winsB >= series.winsRequired) {
+      throw new LeagueError('INVALID_STATUS', '에결은 정규 세트가 모두 끝나고 동점일 때만 진행할 수 있습니다.');
+    }
+  }
+
+  let lateMinutes: number | null = null;
+  if (input.lateMinutes !== undefined && input.lateMinutes !== null && input.lateMinutes !== '') {
+    lateMinutes = validatePostseasonInteger(input.lateMinutes, 0, 300, '지각 시간(분)');
+  }
+  let lateTeamId: string | null = null;
+  let lateAdjustment = 0;
+  let lateForfeit = false;
+  if (lateMinutes !== null && lateMinutes > 0) {
+    if (input.lateTeamId !== series.teamAId && input.lateTeamId !== series.teamBId) {
+      throw new LeagueError('INVALID_INPUT', '지각한 팀(lateTeamId)을 이 시리즈의 두 조 중에서 지정해야 합니다.');
+    }
+    lateTeamId = input.lateTeamId;
+    if (lateMinutes >= POSTSEASON_LATE_FORFEIT_MINUTES) {
+      lateForfeit = true;
+    } else if (lateMinutes >= POSTSEASON_LATE_PENALTY_MINUTES) {
+      lateAdjustment = POSTSEASON_LATE_PENALTY_POINTS;
+    }
+  }
+
+  set.status = 'completed';
+  set.scoreA = scoreA;
+  set.scoreB = scoreB;
+  set.adjustmentA = adjustmentA;
+  set.adjustmentB = adjustmentB;
+  set.lateMinutes = lateMinutes;
+  set.lateTeamId = lateTeamId;
+  set.lateAdjustment = lateAdjustment;
+  set.lateForfeit = lateForfeit;
+  set.recordedBy = actorId;
+  set.recordedAt = now;
+  set.note = sanitizeOneLine(typeof input.note === 'string' ? input.note : '', 120);
+  recomputeCompletedSet(ps, series, set);
+
+  if (series.status === 'SCHEDULED') {
+    series.status = 'IN_PROGRESS';
+    series.startedAt = series.startedAt ?? now;
+  }
+  const completedNow = updateSeriesOutcome(series, now);
+  if (completedNow) advancePostseasonBracket(league, ps, series, actorId, now);
+  ps.updatedAt = now;
+  return series;
+}
+
+// ---------------------------------------------------------------------------
+// 7단계 — 포스트시즌 뷰 모델 (GET /leagues/:leagueId/postseason 응답)
+// ---------------------------------------------------------------------------
+
+export interface PostseasonEligibilityRow {
+  userId: string;
+  nickname: string;
+  teamId: string | null;
+  teamName: string | null;
+  gamesPlayed: number;
+  minGames: number;
+  eligible: boolean;
+  /** 관리자 예외 허용으로 자격 미달이지만 출전 가능 처리된 경우 */
+  exempt: boolean;
+  label: string;
+}
+
+export interface PostseasonLineupSetView {
+  setNumber: number;
+  playerIds: string[];
+  playerNames: string[];
+  ineligibleNames: string[];
+  eligible: boolean;
+}
+
+export interface PostseasonLineupView {
+  teamId: string;
+  teamName: string;
+  submitted: boolean;
+  submittedBy: string | null;
+  submittedByName: string | null;
+  proxy: boolean;
+  submittedAt: string | null;
+  updatedAt: string | null;
+  sets: PostseasonLineupSetView[];
+  acePlayerIds: string[];
+  acePlayerNames: string[];
+  duplicatePlayers: { userId: string; nickname: string; setNumbers: number[] }[];
+  warnings: string[];
+  /** 조회자가 이 조의 조장이거나 클랜 관리자면 true (시리즈 종료 전까지) */
+  canSubmit: boolean;
+}
+
+export interface PostseasonSetView {
+  setNumber: number;
+  isAceMatch: boolean;
+  label: string;
+  status: 'scheduled' | 'completed';
+  scoreA: number | null;
+  scoreB: number | null;
+  adjustmentA: number;
+  adjustmentB: number;
+  modifierAdjustmentA: number;
+  modifierAdjustmentB: number;
+  lateMinutes: number | null;
+  lateTeamId: string | null;
+  lateTeamName: string | null;
+  lateAdjustment: number;
+  lateForfeit: boolean;
+  effectiveScoreA: number | null;
+  effectiveScoreB: number | null;
+  winnerTeamId: string | null;
+  winnerTeamName: string | null;
+  teamAPlayers: { userId: string; nickname: string }[];
+  teamBPlayers: { userId: string; nickname: string }[];
+  recordedBy: string | null;
+  recordedAt: string | null;
+  note: string;
+}
+
+export interface PostseasonSeriesView {
+  id: string;
+  leagueId: string;
+  round: number;
+  totalRounds: number;
+  stage: PostseasonRoundStage;
+  stageLabel: string;
+  title: string;
+  teamAId: string;
+  teamBId: string;
+  teamAName: string;
+  teamBName: string;
+  teamARank: number;
+  teamBRank: number;
+  formatLabel: string;
+  maxSets: number;
+  winsRequired: number;
+  hasAceMatch: boolean;
+  regularSets: number;
+  voiceChatRequired: boolean;
+  status: PostseasonSeriesStatus;
+  winsA: number;
+  winsB: number;
+  winnerTeamId: string | null;
+  winnerTeamName: string | null;
+  acePending: boolean;
+  aceWinnerName: string | null;
+  /** 예: '1조 3 : 2 2조 (7판 4선 + 에결 O)' */
+  scoreLabel: string;
+  sets: PostseasonSetView[];
+  lineups: PostseasonLineupView[];
+  createdAt: string;
+  startedAt: string | null;
+  completedAt: string | null;
+}
+
+export interface PostseasonView {
+  leagueId: string;
+  started: boolean;
+  status: PostseasonStatus | 'NOT_STARTED';
+  /** 참가 인원 기준 자동 포맷 */
+  format: PostseasonFormat;
+  formatLabel: string;
+  maxSets: number;
+  winsRequired: number;
+  hasAceMatch: boolean;
+  regularSets: number;
+  minGamesForPostseason: number;
+  allowIneligiblePlayers: boolean;
+  allowDuplicateSetPlayers: boolean;
+  voiceChatRequired: boolean;
+  voiceChatNotice: string;
+  series: PostseasonSeriesView[];
+  modifiers: PostseasonModifiers | null;
+  eligibility: PostseasonEligibilityRow[];
+  championTeamId: string | null;
+  championTeamName: string | null;
+  myCaptainTeamIds: string[];
+  canManage: boolean;
+  canStart: boolean;
+  startedAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface PostseasonViewOptions {
+  viewerId?: string | null;
+  viewerRole?: ClanRole | null;
+}
+
+function buildEligibility(league: LeagueState, minGames: number, allowIneligible: boolean): PostseasonEligibilityRow[] {
+  const rows: PostseasonEligibilityRow[] = [];
+  const seen = new Set<string>();
+  const teams = [...league.teams].sort((a, b) => a.slot - b.slot);
+  for (const team of teams) {
+    for (const member of team.members) {
+      if (seen.has(member.userId)) continue;
+      seen.add(member.userId);
+      const gamesPlayed = countPlayerGamesPlayed(league, member.userId);
+      const met = gamesPlayed >= minGames;
+      const exempt = !met && allowIneligible;
+      rows.push({
+        userId: member.userId,
+        nickname: member.nickname,
+        teamId: team.id,
+        teamName: team.name,
+        gamesPlayed,
+        minGames,
+        eligible: met,
+        exempt,
+        label: met
+          ? `자격 충족 (${gamesPlayed}판)`
+          : exempt
+            ? `관리자 예외 허용 (${gamesPlayed}/${minGames}판)`
+            : `자격 미달 (${gamesPlayed}/${minGames}판)`,
+      });
+    }
+  }
+  return rows;
+}
+
+function emptyLineupView(
+  teamId: string,
+  teamName: string,
+  canSubmit: boolean,
+  regularSets: number,
+): PostseasonLineupView {
+  return {
+    teamId,
+    teamName,
+    submitted: false,
+    submittedBy: null,
+    submittedByName: null,
+    proxy: false,
+    submittedAt: null,
+    updatedAt: null,
+    sets: [],
+    acePlayerIds: [],
+    acePlayerNames: [],
+    duplicatePlayers: [],
+    warnings: [`${regularSets}개 세트 엔트리가 아직 제출되지 않았습니다.`],
+    canSubmit,
+  };
+}
+
+/** 포스트시즌 뷰 모델 생성 (시리즈·엔트리·자격·베네핏/패널티·화공 필수 안내 포함) */
+export function buildPostseasonView(
+  league: LeagueState,
+  ps: PostseasonState | null,
+  options: PostseasonViewOptions = {},
+): PostseasonView {
+  const viewerId = options.viewerId ?? null;
+  const viewerRole = options.viewerRole ?? null;
+  const canManage = viewerRole === 'leader' || viewerRole === 'officer';
+  const myCaptainTeamIds = viewerId
+    ? league.teams.filter((team) => team.captainId === viewerId).map((team) => team.id)
+    : [];
+  const autoFormat = getPostseasonFormat(league.participants.length);
+
+  if (!ps) {
+    const defaults = resolvePostseasonFormat(league);
+    const eligibility = buildEligibility(league, POSTSEASON_MIN_GAMES_DEFAULT, false);
+    return {
+      leagueId: league.id,
+      started: false,
+      status: 'NOT_STARTED',
+      format: autoFormat,
+      formatLabel: defaults.label,
+      maxSets: defaults.maxSets,
+      winsRequired: defaults.winsRequired,
+      hasAceMatch: defaults.hasAceMatch,
+      regularSets: defaults.regularSets,
+      minGamesForPostseason: POSTSEASON_MIN_GAMES_DEFAULT,
+      allowIneligiblePlayers: false,
+      allowDuplicateSetPlayers: false,
+      voiceChatRequired: true,
+      voiceChatNotice: POSTSEASON_VOICE_CHAT_NOTICE,
+      series: [],
+      modifiers: null,
+      eligibility,
+      championTeamId: null,
+      championTeamName: null,
+      myCaptainTeamIds,
+      canManage,
+      canStart: canManage && league.status === 'COMPLETED' && league.teams.length >= 2,
+      startedAt: null,
+      updatedAt: null,
+    };
+  }
+
+  const eligibility = buildEligibility(league, ps.minGamesForPostseason, ps.allowIneligiblePlayers);
+  const eligibilityByUser = new Map(eligibility.map((row) => [row.userId, row]));
+  const memberName = (userId: string): string => eligibilityByUser.get(userId)?.nickname ?? nicknameOf(league, userId);
+
+  const seriesViews: PostseasonSeriesView[] = ps.series.map((series) => {
+    const lineupViewFor = (teamId: string, teamName: string): PostseasonLineupView => {
+      const canSubmit = (canManage || myCaptainTeamIds.includes(teamId)) && series.status !== 'COMPLETED';
+      const lineup = series.lineups.find((entry) => entry.teamId === teamId);
+      if (!lineup) return emptyLineupView(teamId, teamName, canSubmit, series.regularSets);
+      const warnings: string[] = [];
+      const sets: PostseasonLineupSetView[] = lineup.sets.map((entry) => {
+        const ineligibleNames = entry.playerIds
+          .map((id) => eligibilityByUser.get(id))
+          .filter((row): row is PostseasonEligibilityRow => row !== undefined && !row.eligible)
+          .map((row) => row.nickname);
+        return {
+          setNumber: entry.setNumber,
+          playerIds: [...entry.playerIds],
+          playerNames: entry.playerIds.map((id) => memberName(id)),
+          ineligibleNames,
+          eligible: ineligibleNames.length === 0,
+        };
+      });
+      const playerSets = new Map<string, number[]>();
+      for (const entry of lineup.sets) {
+        for (const id of entry.playerIds) {
+          const list = playerSets.get(id) ?? [];
+          list.push(entry.setNumber);
+          playerSets.set(id, list);
+        }
+      }
+      const duplicatePlayers: { userId: string; nickname: string; setNumbers: number[] }[] = [];
+      for (const [userId, setNumbers] of playerSets.entries()) {
+        if (setNumbers.length > 1) duplicatePlayers.push({ userId, nickname: memberName(userId), setNumbers });
+      }
+      if (duplicatePlayers.length > 0) {
+        warnings.push(
+          `시리즈 내 중복 출전: ${duplicatePlayers.map((entry) => `${entry.nickname}(${entry.setNumbers.join(', ')}세트)`).join(', ')}`,
+        );
+      }
+      const ineligibleSelected = new Set<string>();
+      for (const entry of lineup.sets) {
+        for (const id of entry.playerIds) {
+          const row = eligibilityByUser.get(id);
+          if (row && !row.eligible) ineligibleSelected.add(row.nickname);
+        }
+      }
+      for (const id of lineup.acePlayerIds) {
+        const row = eligibilityByUser.get(id);
+        if (row && !row.eligible) ineligibleSelected.add(row.nickname);
+      }
+      if (ineligibleSelected.size > 0) {
+        warnings.push(`최소 ${ps.minGamesForPostseason}판 미달 선수 포함: ${[...ineligibleSelected].join(', ')}`);
+      }
+      const filled = new Set(lineup.sets.map((entry) => entry.setNumber));
+      const missing = Array.from({ length: series.regularSets }, (_, i) => i + 1).filter((n) => !filled.has(n));
+      if (missing.length > 0) warnings.push(`미입력 세트: ${missing.join(', ')}세트`);
+      return {
+        teamId,
+        teamName,
+        submitted: true,
+        submittedBy: lineup.submittedBy,
+        submittedByName: lineup.submittedByName,
+        proxy: lineup.proxy,
+        submittedAt: lineup.submittedAt,
+        updatedAt: lineup.updatedAt,
+        sets,
+        acePlayerIds: [...lineup.acePlayerIds],
+        acePlayerNames: lineup.acePlayerIds.map((id) => memberName(id)),
+        duplicatePlayers,
+        warnings,
+        canSubmit,
+      };
+    };
+
+    const lineupA = lineupViewFor(series.teamAId, series.teamAName);
+    const lineupB = lineupViewFor(series.teamBId, series.teamBName);
+    const lineupByTeam = new Map([
+      [series.teamAId, series.lineups.find((entry) => entry.teamId === series.teamAId)],
+      [series.teamBId, series.lineups.find((entry) => entry.teamId === series.teamBId)],
+    ]);
+    const playersForSet = (teamId: string, set: PostseasonSetResult): { userId: string; nickname: string }[] => {
+      const lineup = lineupByTeam.get(teamId);
+      if (!lineup) return [];
+      const ids = set.isAceMatch
+        ? lineup.acePlayerIds
+        : (lineup.sets.find((entry) => entry.setNumber === set.setNumber)?.playerIds ?? []);
+      return ids.map((id) => ({ userId: id, nickname: memberName(id) }));
+    };
+    const teamNameById = (teamId: string | null): string | null =>
+      teamId === series.teamAId ? series.teamAName : teamId === series.teamBId ? series.teamBName : null;
+    const aceSet = series.sets.find((entry) => entry.isAceMatch);
+    const sets: PostseasonSetView[] = series.sets.map((set) => ({
+      setNumber: set.setNumber,
+      isAceMatch: set.isAceMatch,
+      label: set.isAceMatch ? '에결' : `세트 ${set.setNumber}`,
+      status: set.status,
+      scoreA: set.scoreA,
+      scoreB: set.scoreB,
+      adjustmentA: set.adjustmentA,
+      adjustmentB: set.adjustmentB,
+      modifierAdjustmentA: set.modifierAdjustmentA,
+      modifierAdjustmentB: set.modifierAdjustmentB,
+      lateMinutes: set.lateMinutes,
+      lateTeamId: set.lateTeamId,
+      lateTeamName: teamNameById(set.lateTeamId),
+      lateAdjustment: set.lateAdjustment,
+      lateForfeit: set.lateForfeit,
+      effectiveScoreA: set.effectiveScoreA,
+      effectiveScoreB: set.effectiveScoreB,
+      winnerTeamId: set.winnerTeamId,
+      winnerTeamName: teamNameById(set.winnerTeamId),
+      teamAPlayers: playersForSet(series.teamAId, set),
+      teamBPlayers: playersForSet(series.teamBId, set),
+      recordedBy: set.recordedBy,
+      recordedAt: set.recordedAt,
+      note: set.note,
+    }));
+    return {
+      id: series.id,
+      leagueId: series.leagueId,
+      round: series.round,
+      totalRounds: series.totalRounds,
+      stage: series.stage,
+      stageLabel: series.stage === 'final' ? '결승' : '준결승',
+      title: series.title,
+      teamAId: series.teamAId,
+      teamBId: series.teamBId,
+      teamAName: series.teamAName,
+      teamBName: series.teamBName,
+      teamARank: series.teamARank,
+      teamBRank: series.teamBRank,
+      formatLabel: series.formatLabel,
+      maxSets: series.maxSets,
+      winsRequired: series.winsRequired,
+      hasAceMatch: series.hasAceMatch,
+      regularSets: series.regularSets,
+      voiceChatRequired: series.voiceChatRequired,
+      status: series.status,
+      winsA: series.winsA,
+      winsB: series.winsB,
+      winnerTeamId: series.winnerTeamId,
+      winnerTeamName: teamNameById(series.winnerTeamId),
+      acePending: seriesAcePending(series),
+      aceWinnerName: aceSet && aceSet.status === 'completed' && aceSet.winnerTeamId ? teamNameById(aceSet.winnerTeamId) : null,
+      scoreLabel: `${series.teamAName} ${series.winsA} : ${series.winsB} ${series.teamBName} (${series.formatLabel})`,
+      sets,
+      lineups: [lineupA, lineupB],
+      createdAt: series.createdAt,
+      startedAt: series.startedAt,
+      completedAt: series.completedAt,
+    };
+  });
+
+  return {
+    leagueId: league.id,
+    started: true,
+    status: ps.status,
+    format: autoFormat,
+    formatLabel: ps.formatLabel,
+    maxSets: ps.maxSets,
+    winsRequired: ps.winsRequired,
+    hasAceMatch: ps.hasAceMatch,
+    regularSets: ps.regularSets,
+    minGamesForPostseason: ps.minGamesForPostseason,
+    allowIneligiblePlayers: ps.allowIneligiblePlayers,
+    allowDuplicateSetPlayers: ps.allowDuplicateSetPlayers,
+    voiceChatRequired: ps.voiceChatRequired,
+    voiceChatNotice: POSTSEASON_VOICE_CHAT_NOTICE,
+    series: seriesViews,
+    modifiers: ps.modifiers,
+    eligibility,
+    championTeamId: ps.championTeamId,
+    championTeamName: ps.championTeamName,
+    myCaptainTeamIds,
+    canManage,
+    canStart: false,
+    startedAt: ps.startedAt,
+    updatedAt: ps.updatedAt,
   };
 }

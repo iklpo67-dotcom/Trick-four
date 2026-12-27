@@ -22,6 +22,7 @@ import type {
   HallOfFameEntry,
   LeagueDetail,
   LeagueQueueSnapshot,
+  PostseasonView,
 } from '../net/clanProtocol';
 
 export type Route = 'home' | 'matchmaking' | 'room' | 'table' | 'ranking' | 'clan' | 'league' | 'settings';
@@ -148,6 +149,8 @@ export interface ClanUiState {
   league: LeagueDetail | null;
   /** 6단계: 열려 있는 리그의 자동 2:2 페어 매칭 큐 현황 */
   leagueQueue: LeagueQueueSnapshot | null;
+  /** 7단계: 열려 있는 리그의 포스트시즌 (시리즈·엔트리·자격·베네핏/패널티) */
+  postseason: PostseasonView | null;
   /** 6단계: 클랜 명예의 전당 기록 */
   hallOfFame: HallOfFameEntry[];
   /** 진행 중인 액션 키 (버튼 로딩 표시) */
@@ -165,6 +168,7 @@ export function createInitialClanState(): ClanUiState {
     detail: null,
     league: null,
     leagueQueue: null,
+    postseason: null,
     hallOfFame: [],
     busy: null,
   };

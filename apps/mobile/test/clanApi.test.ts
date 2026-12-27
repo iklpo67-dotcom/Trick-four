@@ -8,6 +8,7 @@ import {
   ClanApiError,
   addHallOfFame,
   addLeagueTeamMember,
+  applyPostseasonModifiers,
   createClan,
   createClanLeague,
   decideClanJoinRequest,
@@ -16,12 +17,16 @@ import {
   fetchHallOfFame,
   fetchLeague,
   fetchLeagueQueue,
+  fetchPostseason,
   joinClan,
   joinLeagueQueue,
   leaveLeagueQueue,
   recordLeagueMatch,
+  recordPostseasonSetResult,
   resolveLeagueMatch,
   setLeagueCaptain,
+  startPostseason,
+  submitPostseasonLineup,
   updateClanMember,
   updateClanNotice,
   updateLeagueSettings,
@@ -273,5 +278,100 @@ describe('clanApi — 6단계 자동 매칭·판정·명예의 전당', () => {
     expect(hofHandler.calls[1]!.url).toBe('http://localhost:2567/clans/c1/hall-of-fame');
     expect(hofHandler.calls[1]!.headers?.authorization).toBeUndefined();
     expect(list.entries[0]).toMatchObject({ season: '35회' });
+  });
+});
+
+describe('clanApi — 7단계 포스트시즌 엔트리·세트/에결 시리즈·베네핏/패널티', () => {
+  it('postseason 조회·시작·엔트리·세트 결과·베네핏/패널티 경로와 본문을 정확히 호출한다', async () => {
+    const { fetchImpl, calls } = mockFetch(() => ({
+      ok: true,
+      status: 200,
+      body: { postseason: { leagueId: 'L1', started: true, status: 'ACTIVE', series: [] } },
+    }));
+
+    const view = await fetchPostseason(BASE, TOKEN, 'L1', fetchImpl);
+    expect(calls[0]!.method).toBe('GET');
+    expect(calls[0]!.url).toBe('http://localhost:2567/leagues/L1/postseason');
+    expect(calls[0]!.headers?.authorization).toBe(`Bearer ${TOKEN}`);
+    expect(view).toMatchObject({ leagueId: 'L1', started: true });
+
+    const anonView = await fetchPostseason(BASE, null, 'L1', fetchImpl);
+    expect(anonView.leagueId).toBe('L1');
+    expect(calls[1]!.headers?.authorization).toBeUndefined();
+
+    await startPostseason(BASE, TOKEN, 'L1', { minGamesForPostseason: 7, allowIneligiblePlayers: true }, fetchImpl);
+    expect(calls[2]!.method).toBe('POST');
+    expect(calls[2]!.url).toBe('http://localhost:2567/leagues/L1/postseason/start');
+    expect(JSON.parse(calls[2]!.body!)).toEqual({ minGamesForPostseason: 7, allowIneligiblePlayers: true });
+
+    await submitPostseasonLineup(
+      BASE,
+      TOKEN,
+      'L1',
+      'S1',
+      { teamId: 'T1', sets: [{ setNumber: 1, playerIds: ['u1', 'u2'] }], acePlayerIds: ['u1'] },
+      fetchImpl,
+    );
+    expect(calls[3]!.method).toBe('POST');
+    expect(calls[3]!.url).toBe('http://localhost:2567/leagues/L1/postseason/S1/lineup');
+    expect(JSON.parse(calls[3]!.body!)).toEqual({
+      teamId: 'T1',
+      sets: [{ setNumber: 1, playerIds: ['u1', 'u2'] }],
+      acePlayerIds: ['u1'],
+    });
+
+    await recordPostseasonSetResult(
+      BASE,
+      TOKEN,
+      'L1',
+      'S1',
+      3,
+      { scoreA: 100, scoreB: 80, adjustmentA: 100, lateMinutes: 5, lateTeamId: 'T1' },
+      fetchImpl,
+    );
+    expect(calls[4]!.method).toBe('POST');
+    expect(calls[4]!.url).toBe('http://localhost:2567/leagues/L1/postseason/S1/sets/3/result');
+    expect(JSON.parse(calls[4]!.body!)).toEqual({
+      scoreA: 100,
+      scoreB: 80,
+      adjustmentA: 100,
+      lateMinutes: 5,
+      lateTeamId: 'T1',
+    });
+
+    await applyPostseasonModifiers(
+      BASE,
+      TOKEN,
+      'L1',
+      'S1',
+      { applied: true, teams: [{ teamId: 'T1', benefitSetNumbers: [2, 4], benefitPoints: 100 }], notes: ['1등조 +100'] },
+      fetchImpl,
+    );
+    expect(calls[5]!.method).toBe('POST');
+    expect(calls[5]!.url).toBe('http://localhost:2567/leagues/L1/postseason/S1/modifiers');
+    expect(JSON.parse(calls[5]!.body!)).toMatchObject({
+      applied: true,
+      teams: [{ teamId: 'T1', benefitSetNumbers: [2, 4], benefitPoints: 100 }],
+    });
+  });
+
+  it('포스트시즌 오류(409 DUPLICATE_SET_PLAYER · 403 FORBIDDEN)는 상태·코드가 보존된 ClanApiError 로 던진다', async () => {
+    const duplicate = mockFetch(() => ({
+      ok: false,
+      status: 409,
+      body: { error: 'DUPLICATE_SET_PLAYER', message: '시리즈 내 동일 멤버 중복 출전은 허용되지 않습니다.' },
+    }));
+    await expect(
+      submitPostseasonLineup(BASE, TOKEN, 'L1', 'S1', { teamId: 'T1', sets: [] }, duplicate.fetchImpl),
+    ).rejects.toMatchObject({ status: 409, code: 'DUPLICATE_SET_PLAYER' });
+
+    const forbidden = mockFetch(() => ({
+      ok: false,
+      status: 403,
+      body: { error: 'FORBIDDEN', message: '본인 팀 조장만 엔트리를 제출할 수 있습니다.' },
+    }));
+    await expect(
+      recordPostseasonSetResult(BASE, TOKEN, 'L1', 'S1', 1, { scoreA: 100, scoreB: 80 }, forbidden.fetchImpl),
+    ).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
   });
 });

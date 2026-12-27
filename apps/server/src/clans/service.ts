@@ -14,7 +14,9 @@ import {
   LEAGUE_DESCRIPTION_MAX,
   LeagueError,
   addTeamMember as engineAddTeamMember,
+  applyPostseasonModifiers as engineApplyPostseasonModifiers,
   buildLeagueDetail,
+  buildPostseasonView,
   completeLeague as engineCompleteLeague,
   createLeagueState,
   draftPick as engineDraftPick,
@@ -24,12 +26,15 @@ import {
   normalizeClanInviteCode,
   normalizeClanTag,
   recordMatchResult as engineRecordMatchResult,
+  recordPostseasonSetResult as engineRecordPostseasonSetResult,
   resolveLeagueMatch as engineResolveLeagueMatch,
   sanitizeClanName,
   sanitizeOneLine,
   setCaptains as engineSetCaptains,
   startAutoLeagueMatch as engineStartAutoLeagueMatch,
   startDraft as engineStartDraft,
+  startPostseason as engineStartPostseason,
+  submitPostseasonLineup as engineSubmitPostseasonLineup,
   summarizeLeague,
   toggleCaptain as engineToggleCaptain,
   updateLeagueSettings as engineUpdateLeagueSettings,
@@ -39,6 +44,8 @@ import {
   type LeagueMatch,
   type LeagueRules,
   type LeagueState,
+  type PostseasonState,
+  type PostseasonView,
   type ResolveLeagueMatchInput,
   type StartAutoLeagueMatchInput,
 } from '@trickfour/game-engine';
@@ -74,6 +81,8 @@ function mapLeagueError(error: LeagueError): ClanError {
     case 'NOT_FOUND':
     case 'TEAM_NOT_FOUND':
     case 'MATCH_NOT_FOUND':
+    case 'SERIES_NOT_FOUND':
+    case 'SET_NOT_FOUND':
       return new ClanError(404, error.code, error.message);
     case 'FORBIDDEN':
     case 'NOT_CAPTAIN':
@@ -94,6 +103,13 @@ function mapLeagueError(error: LeagueError): ClanError {
     case 'NOT_PARTICIPANT':
     case 'NOT_IN_POOL':
     case 'POOL_EMPTY':
+    case 'POSTSEASON_NOT_STARTED':
+    case 'POSTSEASON_ALREADY_STARTED':
+    case 'SERIES_COMPLETED':
+    case 'INVALID_SET_NUMBER':
+    case 'DUPLICATE_SET_PLAYER':
+    case 'INELIGIBLE_PLAYER':
+    case 'ACE_NOT_ALLOWED':
       return new ClanError(409, error.code, error.message);
     default:
       return new ClanError(400, error.code, error.message);
@@ -609,7 +625,10 @@ export class ClanService {
           if (request.clanId === clanId) delete db.requests[id];
         }
         for (const [id, league] of Object.entries(db.leagues)) {
-          if (league.clanId === clanId) delete db.leagues[id];
+          if (league.clanId === clanId) {
+            delete db.leagues[id];
+            delete db.postseason?.[id];
+          }
         }
         delete db.hallOfFame?.[clanId];
         return { left: true, dissolved: true };
@@ -1021,6 +1040,141 @@ export class ClanService {
       db.hallOfFame[clanId] = [...(db.hallOfFame[clanId] ?? []), entry];
       clan.updatedAt = now;
       return { entry, entries: this.hallOfFameOf(db, clanId) };
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // 7단계 — 포스트시즌 (조장 엔트리 선별 · 세트/에결 시리즈 · 지각/베네핏/패널티)
+  // -------------------------------------------------------------------------
+
+  private postseasonOf(db: ClanSnapshot, leagueId: string): PostseasonState | null {
+    return db.postseason?.[leagueId] ?? null;
+  }
+
+  private requirePostseason(db: ClanSnapshot, leagueId: string): PostseasonState {
+    const ps = this.postseasonOf(db, leagueId);
+    if (!ps) {
+      throw new ClanError(409, 'POSTSEASON_NOT_STARTED', '아직 포스트시즌이 시작되지 않았습니다. 클랜 관리자가 먼저 포스트시즌을 시작하세요.');
+    }
+    return ps;
+  }
+
+  private postseasonView(db: ClanSnapshot, league: LeagueState, viewer: SessionUser | null): PostseasonView {
+    const ps = this.postseasonOf(db, league.id);
+    const viewerRole = viewer ? this.roleOf(db, league.clanId, viewer.userId) : null;
+    return buildPostseasonView(league, ps, { viewerId: viewer?.userId ?? null, viewerRole });
+  }
+
+  /** 포스트시즌 시작 (클랜 관리자) — 정규 순위 기반 시리즈·자동 포맷·베네핏/패널티 초안 생성 */
+  startPostseason(actor: SessionUser, leagueId: string, input: Record<string, unknown> = {}): PostseasonView {
+    return this.mutate((db) => {
+      const league = this.requireLeague(db, leagueId);
+      this.requireManager(db, league.clanId, actor.userId);
+      if (this.postseasonOf(db, leagueId)) {
+        throw new ClanError(409, 'POSTSEASON_ALREADY_STARTED', '이미 포스트시즌이 시작된 리그입니다.');
+      }
+      const ps = engineStartPostseason(league, actor.userId, this.nowIso(), {
+        maxSets: input.maxSets,
+        winsRequired: input.winsRequired,
+        hasAceMatch: input.hasAceMatch,
+        minGamesForPostseason: input.minGamesForPostseason,
+        allowIneligiblePlayers: input.allowIneligiblePlayers,
+        allowDuplicateSetPlayers: input.allowDuplicateSetPlayers,
+        voiceChatRequired: input.voiceChatRequired,
+      });
+      db.postseason = db.postseason ?? {};
+      db.postseason[leagueId] = ps;
+      this.log('info', `postseason started: league=${leagueId} by ${actor.userId} series=${ps.series.length}`);
+      return this.postseasonView(db, league, actor);
+    });
+  }
+
+  /** 포스트시즌 조회 — 시리즈·엔트리·자격 충족 여부·베네핏/패널티·화공 필수 안내 */
+  getPostseason(leagueId: string, viewer: SessionUser | null): PostseasonView {
+    return this.readWithExpiry((db) => {
+      const league = this.requireLeague(db, leagueId);
+      return this.postseasonView(db, league, viewer);
+    });
+  }
+
+  /** 조장(또는 관리자 대리)의 세트별 2인 페어 / 에결 멤버 제출 */
+  submitPostseasonLineup(
+    actor: SessionUser,
+    leagueId: string,
+    seriesId: string,
+    input: Record<string, unknown>,
+  ): PostseasonView {
+    return this.mutate((db) => {
+      const league = this.requireLeague(db, leagueId);
+      const role = this.roleOf(db, league.clanId, actor.userId);
+      if (!role) throw new ClanError(403, 'NOT_CLAN_MEMBER', '이 클랜의 클랜원만 포스트시즌 엔트리를 제출할 수 있습니다.');
+      const ps = this.requirePostseason(db, leagueId);
+      engineSubmitPostseasonLineup(
+        league,
+        ps,
+        seriesId,
+        actor.userId,
+        { teamId: input.teamId, sets: input.sets, acePlayerIds: input.acePlayerIds },
+        this.nowIso(),
+        { canManage: role === 'leader' || role === 'officer' },
+      );
+      return this.postseasonView(db, league, actor);
+    });
+  }
+
+  /** 세트 결과 입력 — 점수 + 베네핏/패널티(±100) + 지각(5분 -100점 / 15분 탈주패) (클랜 관리자) */
+  recordPostseasonSetResult(
+    actor: SessionUser,
+    leagueId: string,
+    seriesId: string,
+    setNumber: unknown,
+    input: Record<string, unknown>,
+  ): PostseasonView {
+    return this.mutate((db) => {
+      const league = this.requireLeague(db, leagueId);
+      this.requireManager(db, league.clanId, actor.userId);
+      const ps = this.requirePostseason(db, leagueId);
+      engineRecordPostseasonSetResult(
+        league,
+        ps,
+        seriesId,
+        setNumber,
+        {
+          scoreA: input.scoreA,
+          scoreB: input.scoreB,
+          adjustmentA: input.adjustmentA,
+          adjustmentB: input.adjustmentB,
+          lateMinutes: input.lateMinutes,
+          lateTeamId: input.lateTeamId,
+          note: input.note,
+        },
+        actor.userId,
+        this.nowIso(),
+      );
+      return this.postseasonView(db, league, actor);
+    });
+  }
+
+  /** 순위별 베네핏/패널티(±100점) 및 1등조 조합 금지 메모 적용 (클랜 관리자) */
+  applyPostseasonModifiers(
+    actor: SessionUser,
+    leagueId: string,
+    seriesId: string,
+    input: Record<string, unknown>,
+  ): PostseasonView {
+    return this.mutate((db) => {
+      const league = this.requireLeague(db, leagueId);
+      this.requireManager(db, league.clanId, actor.userId);
+      const ps = this.requirePostseason(db, leagueId);
+      engineApplyPostseasonModifiers(
+        league,
+        ps,
+        seriesId,
+        { teams: input.teams, notes: input.notes, applied: input.applied },
+        actor.userId,
+        this.nowIso(),
+      );
+      return this.postseasonView(db, league, actor);
     });
   }
 

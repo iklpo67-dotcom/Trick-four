@@ -3,7 +3,7 @@
 > 4명이 2:2 팀을 이뤄 56장 덱으로 **1000점**을 먼저 달성하는 온라인 카드게임 — 지인·커뮤니티 무료 공개, 랜덤 매칭·랭크전 지원.
 
 **트릭포(TrickFour)** 는 Expo(React Native) 모바일 앱 + Node.js 실시간 서버 + Supabase 백엔드로 구성되는 프로젝트입니다.
-이 저장소는 **1단계(설계 문서 + 공유 TypeScript 게임 엔진 + 단위 테스트)**, **2단계(실시간 방·매칭·랭크 서버 + AI 봇 대리 + Supabase SQL 스키마)**, **3단계(Expo 모바일 UI 프로토타입 + 오프라인 AI 연습 모드)**, **4단계(Supabase 실 DB 저장소·계정 삭제 API·배포 구성·브랜딩 에셋·법무/스토어 출시 문서)**, **웹 우선 출시(웹 정적 배포 설정·PWA 매니페스트·모바일 웹 최적화·웹 배포 가이드)**, **5단계(클랜 시스템 + 조장 선정·스네이크 드래프트·기간제 내전 리그)** 산출물을 포함합니다.
+이 저장소는 **1단계(설계 문서 + 공유 TypeScript 게임 엔진 + 단위 테스트)**, **2단계(실시간 방·매칭·랭크 서버 + AI 봇 대리 + Supabase SQL 스키마)**, **3단계(Expo 모바일 UI 프로토타입 + 오프라인 AI 연습 모드)**, **4단계(Supabase 실 DB 저장소·계정 삭제 API·배포 구성·브랜딩 에셋·법무/스토어 출시 문서)**, **웹 우선 출시(웹 정적 배포 설정·PWA 매니페스트·모바일 웹 최적화·웹 배포 가이드)**, **5단계(클랜 시스템 + 조장 선정·스네이크 드래프트·기간제 내전 리그)**, **6단계(리그 자동 2:2 매칭·실제 내전 규정 엔진·명예의 전당)**, **7단계(포스트시즌 조장 엔트리 선별·세트/에결 시리즈·최소 판수 자격·지각/베네핏/패널티)** 산출물을 포함합니다.
 
 > **🌐 웹 우선 출시(Web-first)**: 앱 설치 없이 브라우저에서 바로 플레이 — Vercel에 GitHub 저장소를 연결하면 5~10분 만에 공개 URL이 생기고, 서버 없이도 **혼자 연습(AI 3명)** 이 바로 동작합니다(온라인 멀티플레이·랭크전은 게임 서버 + `EXPO_PUBLIC_SERVER_URL` 연결 후). 단계별 안내는 [`docs/WEB_DEPLOY.md`](docs/WEB_DEPLOY.md).
 
@@ -27,8 +27,10 @@
 - **4단계 완료(배포·출시 준비)**: `SupabaseMatchStore`(REST/RPC `finalize_match`·`get_leaderboard`·`delete_account`, fetch 기반) 자동 선택, `GET /leaderboard` 닉네임 포함, `DELETE /account` 인증 삭제 API, 앱 내 리더보드 닉네임 표시·계정 삭제 서버 연동·약관/개인정보/오픈소스 라이선스 시트, `Dockerfile`·`render.yaml`·`fly.toml`·`docs/DEPLOY.md`, 자체 제작 아이콘/적응형/스플래시/파비콘 + `eas.json`(1.0.0), 개인정보처리방침·이용약관·스토어 메타데이터 문서. 외부 계정 생성·클라우드 배포·스토어 제출은 남겨 두었습니다(6장 체크리스트).
 - **웹 우선 출시(Web-first)**: `vercel.json`·`netlify.toml`·`apps/mobile/public/_redirects` 정적 배포 설정, PWA `manifest.json`·아이콘(192/512/apple-touch)·한국어 `index.html` 템플릿, 배포 도메인에서 서버 미설정 시 “혼자 연습(AI 3명) 바로 가능 + 온라인은 서버 연결 후” 안내, `.github/ci/deploy-web.yml` 웹 빌드 검증 CI 템플릿(`.github/workflows/`에 복사 시 자동 실행), `docs/WEB_DEPLOY.md` 가이드. 4문양 색 대비 강화, 설정·홈 룰 요약(그랜드/스몰 콜·특수패 4종·폭탄·원투) 보강.
 - **5단계 완료(클랜·드래프트 내전 리그)**: 클랜(생성 · 6자리 초대 코드 · 공개/승인제 가입 · 클랜장/부클랜장/멤버 역할 · 공지 · 초대 코드 복사) + 기간제 내전 리그(`RECRUITING → DRAFTING → ACTIVE → COMPLETED`) — 참가 신청, 조장 지정, **스네이크 드래프트**(2/3/4팀 순서 자동, 차례 조장만 지명·관리자 대리 지명, 전원 배정 시 자동 `ACTIVE` + 라운드 로빈 대진표), 경기 결과 입력·수정, 순위표(승 3·무 1·패 0, 득실차, 상대 전적 타이브레이크), 우승 팀 배지. **팀당 인원 상한 없음 · 팀 수는 2 이상 자유** · 드래프트는 남은 풀 0명까지 전원 배정 · **진행 중 새 클랜원 팀 추가는 `allowMidLeagueJoin` 옵션(기본 false, 리그 만들기/설정에서 토글)**. REST API(`GET/POST /clans`, `POST /clans/join`, `/leagues/:id/...`), `ClanStore`(InMemory/JsonFile), Supabase SQL [`apps/server/sql/003_clans_and_leagues.sql`](apps/server/sql/003_clans_and_leagues.sql), 모바일 **클랜 탭**(`ClanScreen`·`LeagueScreen`), 서버 없이 바로 되는 **클랜·드래프트 체험 모드**(샘플 멤버 8명).
-- **테스트 상태**: `npm test` — 엔진 143개 + 서버 85개 + 모바일 125개 = **353개 테스트 전부 통과** (`npm run typecheck` · `npm run build` · `npm run build:web` 포함, Expo 웹 번들·PWA 산출물 검증 완료).
-- **다음 단계(사용자 작업)**: 웹 우선 출시 — Vercel에 저장소 연결 → 공개 URL 생성([`docs/WEB_DEPLOY.md`](docs/WEB_DEPLOY.md)) → 온라인 기능은 Supabase 프로젝트·SQL(001→002→003) → Fly.io/Render 게임 서버 → `EXPO_PUBLIC_SERVER_URL` 설정([`docs/DEPLOY.md`](docs/DEPLOY.md)) → 스토어 출시는 EAS 빌드·개발자 계정·심사 제출([`docs/STORE_LISTING.md`](docs/STORE_LISTING.md)).
+- **6단계 완료(리그 자동 매칭·규정 엔진)**: 리그 전용 자동 2:2 페어 매칭(혼자/2인 페어·도감 태그·FIFO 선대기 15분), 깐부 하루 2회(KST)·최대 판수 제한(차단/페널티), 개인·조별 승점 자동 계산(도감 +10/+7·마일스톤 +3), 탈주/재난 판정, 명예의 전당, SQL `004_league_rules_and_hall_of_fame.sql`.
+- **7단계 완료(포스트시즌 엔트리·세트/에결)**: 정규 리그 종료 후 클랜 관리자가 포스트시즌 시작 → 인원별 자동 포맷(19명+ 9판5선 / 17~18 9판5선+에결 / 15~16 7판4선 / 13~14 7판4선+에결 / 13명 미만 커스텀 5판3선)으로 정규 순위 기반 토너먼트 시리즈 생성. **조장 엔트리(라인업) 선별**(세트별 2인 페어 + 에결 멤버, 같은 조 소속·본인 팀 조장만·중복 출전 차단/허용·최소 7판 자격 배지·관리자 예외), **세트 결과**(점수 + ±100 베네핏/패널티 + 지각 5분 -100점 / 15분 탈주패 → 보정 점수로 세트 승자·선승 시 시리즈 자동 종료·결승 자동 생성), **순위별 베네핏/패널티 초안**(1등조 2개 조합 금지 + 랜덤 2게임 +100 / 3등조 랜덤 3게임 -100, 2등조와 100점 차이당 +1게임 / 4개 조 이상 꼴등조 전 경기 -100), **포스트시즌 화공 필수 안내**, SQL `005_postseason.sql`.
+- **테스트 상태**: `npm test` — 엔진 176개 + 서버 99개 + 모바일 138개 = **413개 테스트 전부 통과** (`npm run typecheck` · `npm run build` · `npm run export:mobile:web` 포함, Expo 웹 번들·PWA 산출물 검증 완료).
+- **다음 단계(사용자 작업)**: 웹 우선 출시 — Vercel에 저장소 연결 → 공개 URL 생성([`docs/WEB_DEPLOY.md`](docs/WEB_DEPLOY.md)) → 온라인 기능은 Supabase 프로젝트·SQL(001→002→003→004→005) → Fly.io/Render 게임 서버 → `EXPO_PUBLIC_SERVER_URL` 설정([`docs/DEPLOY.md`](docs/DEPLOY.md)) → 스토어 출시는 EAS 빌드·개발자 계정·심사 제출([`docs/STORE_LISTING.md`](docs/STORE_LISTING.md)).
 
 ---
 
@@ -64,17 +66,19 @@
 │       │   ├── legal.ts         # 2단계: 합법 수 열거 getLegalPlays
 │       │   ├── bot.ts           # 2단계: 휴리스틱 봇 chooseBotAction / chooseTimeoutAction
 │       │   ├── rating.ts        # 팀 Elo/MMR, 매칭 허용 폭
-│       │   ├── clanLeague.ts    # 5단계: 클랜 내전 리그 공용 순수 로직 (스네이크 드래프트·라운드 로빈·순위표·상태 머신)
+│       │   ├── clanLeague.ts    # 5~7단계: 클랜 내전 리그 공용 순수 로직 (스네이크 드래프트·라운드 로빈·순위표·규정·자동 매칭·포스트시즌 엔트리/세트/에결/베네핏)
 │       │   ├── rng.ts           # 시드 RNG·셔플
 │       │   └── index.ts         # 공개 API
 │       └── test/                # Vitest 단위 테스트
 └── apps/
-    ├── server/                  # @trickfour/server — 2~5단계 (README·sql/.env.example·Dockerfile·fly.toml)
+    ├── server/                  # @trickfour/server — 2~7단계 (README·sql/.env.example·Dockerfile·fly.toml)
     │   ├── sql/001_init.sql     # 테이블·RLS·finalize_match·delete_account
     │   ├── sql/002_leaderboard_and_account.sql  # 4단계: get_leaderboard RPC·인덱스·RLS 검증
     │   ├── sql/003_clans_and_leagues.sql        # 5단계: 클랜·내전 리그 9개 테이블·제약·RLS·계정 삭제 처리 안내
-    │   └── src/clans/           # 5단계: ClanStore(InMemory/JsonFile)·ClanService·REST 라우터
-    └── mobile/                  # @trickfour/mobile — 3~5단계 Expo 앱 + 웹/PWA(public/manifest.json·_redirects·index.html·icons, src/·test/·assets/·eas.json·scripts/README)
+    │   ├── sql/004_league_rules_and_hall_of_fame.sql  # 6단계: 규정·자동 매칭·명예의 전당
+    │   ├── sql/005_postseason.sql               # 7단계: 포스트시즌 시리즈·세트 결과·조장 엔트리 테이블·제약·RLS
+    │   └── src/clans/           # 5~7단계: ClanStore(InMemory/JsonFile)·ClanService·REST 라우터
+    └── mobile/                  # @trickfour/mobile — 3~7단계 Expo 앱 + 웹/PWA(public/manifest.json·_redirects·index.html·icons, src/·test/·assets/·eas.json·scripts/README)
 ```
 
 ---
@@ -88,7 +92,7 @@
 npm install          # 워크스페이스 의존성 설치 (엔진·서버)
 
 npm run typecheck    # tsc --noEmit (game-engine + apps/server + apps/mobile)
-npm test             # Vitest 전체 실행 (엔진 143 + 서버 85 + 모바일 125 = 353 tests)
+npm test             # Vitest 전체 실행 (엔진 176 + 서버 99 + 모바일 138 = 413 tests)
 npm run build        # game-engine 빌드 → apps/server 빌드
 npm run build:web    # 웹 우선 출시: game-engine 빌드 → Expo 웹 export → apps/mobile/dist (정적 배포 산출물)
 npm run dev:server   # 서버 빌드 후 기동 (기본 http://0.0.0.0:2567, /health)
@@ -196,6 +200,26 @@ const viewForSeat0 = getPlayerView(state, 0);
 
 ---
 
+## 7단계: 포스트시즌 엔트리·에결·지각/베네핏 (요약)
+
+정규 리그 종료(`COMPLETED`) 후 내전 규정 4번 포스트시즌을 완전 반영했습니다. 서버 `ClanStore` 스냅샷 `postseason[leagueId]` 에 영속화됩니다.
+
+- **공용 엔진 (`packages/game-engine/src/clanLeague.ts`)**
+  - `startPostseason`: 정규 순위 기반 대진 생성(2개 조 = 결승 1시리즈 / 3개 조 = 2위 vs 3위 준결승 → 결승 / 4개 조 이상 = 1위 vs 4위 · 2위 vs 3위 준결승 → 결승). 인원별 자동 포맷(`getPostseasonFormat`: 19명+ 9판5선 / 17~18 9판5선+에결 / 15~16 7판4선 / 13~14 7판4선+에결 / 13명 미만 커스텀 기본 5판3선, 판수·선승·에결 옵션으로 변경 가능)
+  - `submitPostseasonLineup`: 조장(또는 클랜장/부클랜장 대리)의 **세트별 2인 페어** + **에결 멤버** 제출 — 같은 조 소속 검증(`NOT_PARTICIPANT`), 본인 팀 아닌 선별 차단(`FORBIDDEN`), 같은 세트 중복 불가, 시리즈 내 동일 멤버 중복 출전 차단(`allowDuplicateSetPlayers` 기본 false) / 허용 시 경고, **최소 출전 판수**(`minGamesForPostseason` 기본 **7판**) 자격 미달 차단(`INELIGIBLE_PLAYER`) + 관리자 예외 허용 옵션
+  - `recordPostseasonSetResult`: 점수 + **베네핏/패널티 보정**(`adjustmentA/B`, ±100) + **지각 판정**(`lateMinutes`: 5분 이상 `-100점`, 15분 이상 탈주패) + 적용된 순위별 베네핏/패널티 자동 보정을 합산한 `effectiveScore` 로 세트 승자 결정 → `winsRequired` 선승 시 시리즈 자동 종료. 에결 O 포맷은 정규 세트(`maxSets - 1`) 동점일 때만 에결 세트(`maxSets`)를 입력할 수 있고, 에결 승자가 시리즈를 가른다. 준결승이 모두 끝나면 결승 시리즈가 자동 생성되고 결승 승자가 포스트시즌 우승(`championTeamId`)이 된다.
+  - `generatePostseasonModifiers` / `applyPostseasonModifiers`: 순위별 베네핏/패널티 자동 초안 — 🥇 **1등조** `2개 조합 금지` 메모 + 랜덤 2게임 +100점, 🥉 **3등조** 랜덤 3게임 -100점(2등조와 100점 차이당 패널티 +1게임), 4개 조 이상 진행 시 **꼴등조** 모든 경기 -100점. 관리자가 확인·수정·적용하면 이미 입력된 세트에도 소급 반영된다.
+  - `voiceChatRequired`(기본 true)와 **포스트시즌 화공 필수 안내** 문구, `buildPostseasonView`(시리즈 스코어보드 라벨 예: `1조 3 : 2 2조 (7판 4선 + 에결 O)`, 자격 현황, 엔트리 경고, 베네핏/패널티)
+- **서버 (`apps/server/src/clans/`)**
+  - REST API: `POST /leagues/:leagueId/postseason/start`, `GET /leagues/:leagueId/postseason`, `POST /leagues/:leagueId/postseason/:seriesId/lineup`, `POST /leagues/:leagueId/postseason/:seriesId/sets/:setNumber/result`, `POST /leagues/:leagueId/postseason/:seriesId/modifiers`
+  - `ClanStore` 스냅샷에 `postseason` 추가(JsonFile 저장소 재시작 후에도 유지)
+- **모바일 (`apps/mobile`)**
+  - 리그 화면 **🔥 포스트시즌** 패널: 시리즈 스코어보드·화공 필수 배지, **조장 엔트리 선별 모달**(세트별 2인 페어 선택·에결 멤버·자격 ✅/⚠️ 배지), **세트 결과 모달**(점수 + 지각 없음/5분 -100/15분 탈주패 + ±100 보정), **순위별 베네핏/패널티 카드**(확인·적용 모달), 자격 현황 카드
+  - `localClanDemo` 체험 모드: 포스트시즌 시작 → 조장 엔트리 선별 → 세트 결과 → 결승 → 우승 확정 시뮬레이션
+- **SQL 마이그레이션**: [`apps/server/sql/005_postseason.sql`](apps/server/sql/005_postseason.sql) — `clan_postseason_series`, `clan_postseason_sets`, `clan_postseason_lineups` 테이블과 `clan_leagues` 포스트시즌 컬럼, 체크 제약·RLS. 적용 순서: `001 → 002 → 003 → 004 → 005`
+
+---
+
 ## 아키텍처 문서 안내 (`docs/ARCHITECTURE.md`)
 
 1. 개요와 목표 · 2. 확정 브랜딩/식별자 · 3. 모노레포 구조
@@ -219,6 +243,7 @@ const viewForSeat0 = getPlayerView(state, 0);
 | **4단계** | 배포·실 DB·스토어 준비 — `SupabaseMatchStore`(REST/RPC finalize_match·get_leaderboard·delete_account), `GET /leaderboard` 닉네임, `DELETE /account`, 앱 리더보드 닉네임·계정 삭제 서버 연동·약관/개인정보/라이선스 시트, Dockerfile·render.yaml·fly.toml·DEPLOY.md, 자체 아이콘/스플래시/파비콘·eas.json(1.0.0), 개인정보처리방침·이용약관·스토어 문서 | ✅ 코드·에셋·설정·가이드 완료 (외부 계정·배포·제출은 사용자 작업) |
 | **5단계** | 클랜 시스템 + 조장 선정·스네이크 드래프트·기간제 내전 리그 — 클랜(초대 코드·공개/승인제·역할·공지), 리그 상태 머신·라운드 로빈 대진표·순위표, REST API·ClanStore·SQL(`003_clans_and_leagues.sql`), 모바일 클랜 탭·리그 화면, 서버 없는 체험 모드. 팀당 인원 상한 없음 · 팀 수 2 이상 자유 · 진행 중 새 클랜원 추가는 `allowMidLeagueJoin`(기본 false) | ✅ 완료 |
 | **6단계** | 리그 전용 자동 2:2 페어 매칭 + 실제 내전 규정 자동화 — 혼자/2인 페어 대기, 같은 조 상대 금지, FIFO 선대기(15분), 도감 경기 태그, 깐부 하루 2회(KST)·최대 판수 제한(차단/페널티), 개인·조별 포인트 자동 계산(도감 +10/+7·10경기 마일스톤 +3·초과 페널티), 탈주/재난 판정, 포스트시즌 자동 포맷, 명예의 전당, SQL(`004_league_rules_and_hall_of_fame.sql`), 모바일 리그/클랜 UI, 체험 모드 시뮬레이션 | ✅ 완료 |
+| **7단계** | 포스트시즌 조장 엔트리(라인업) 선별·세트/에결 시리즈·최소 판수 자격·지각/베네핏/패널티 — 순위 기반 토너먼트, 세트별 2인 페어·에결 멤버, 중복 출전 차단/허용, 5분 -100점/15분 탈주패, 1등조 2개 조합 금지+랜덤 2게임 +100 / 3등조 랜덤 3게임 -100 / 꼴등조 전 경기 -100, 화공 필수 안내, SQL(`005_postseason.sql`), 모바일 포스트시즌 패널, 체험 모드 시뮬레이션 | ✅ 완료 |
 | **출시 후(선택)** | 시즌·관전/리플레이·친구·고급 봇·다국어, Supabase Auth(Apple/Google) 앱 연동, 사운드·애니메이션 | 🔜 |
 
 ---

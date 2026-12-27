@@ -27,6 +27,11 @@
  *   POST   /leagues/:leagueId/matches/:matchId/resolve 일반/탈주/재난 판정 반영
  *   GET    /clans/:id/hall-of-fame                   명예의 전당 조회
  *   POST   /clans/:id/hall-of-fame                   명예의 전당 등록
+ *   POST   /leagues/:leagueId/postseason/start       7단계 포스트시즌 시작 (정규 순위 기반 시리즈·포맷·베네핏 초안)
+ *   GET    /leagues/:leagueId/postseason             포스트시즌 조회 (시리즈·엔트리·자격·베네핏/패널티·화공 필수 안내)
+ *   POST   /leagues/:leagueId/postseason/:seriesId/lineup    조장 엔트리 (세트별 2인 페어·에결 멤버) 제출
+ *   POST   /leagues/:leagueId/postseason/:seriesId/sets/:setNumber/result  세트 결과 (점수·지각·베네핏/패널티)
+ *   POST   /leagues/:leagueId/postseason/:seriesId/modifiers 순위별 베네핏/패널티·메모 적용
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -448,6 +453,73 @@ const ROUTES: RouteDef[] = [
       const b = await body(route);
       const result = route.ctx.service.addHallOfFame(actor, decode(route.params[0]!), b);
       sendJson(route.res, 201, result);
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/leagues\/([^/]+)\/postseason\/start$/,
+    handler: async (route) => {
+      const actor = requiredUser(route);
+      const b = await body(route);
+      const postseason = route.ctx.service.startPostseason(actor, decode(route.params[0]!), b);
+      sendJson(route.res, 201, { postseason });
+    },
+  },
+  {
+    method: 'GET',
+    pattern: /^\/leagues\/([^/]+)\/postseason$/,
+    handler: (route) => {
+      const viewer = optionalUser(route);
+      const postseason = route.ctx.service.getPostseason(decode(route.params[0]!), viewer);
+      sendJson(route.res, 200, { postseason });
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/leagues\/([^/]+)\/postseason\/([^/]+)\/lineup$/,
+    handler: async (route) => {
+      const actor = requiredUser(route);
+      const b = await body(route);
+      const postseason = route.ctx.service.submitPostseasonLineup(
+        actor,
+        decode(route.params[0]!),
+        decode(route.params[1]!),
+        b,
+      );
+      sendJson(route.res, 200, { postseason });
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/leagues\/([^/]+)\/postseason\/([^/]+)\/sets\/([^/]+)\/result$/,
+    handler: async (route) => {
+      const actor = requiredUser(route);
+      const b = await body(route);
+      const rawSetNumber = decode(route.params[2]!);
+      const setNumber = /^\d+$/.test(rawSetNumber) ? Number(rawSetNumber) : rawSetNumber;
+      const postseason = route.ctx.service.recordPostseasonSetResult(
+        actor,
+        decode(route.params[0]!),
+        decode(route.params[1]!),
+        setNumber,
+        b,
+      );
+      sendJson(route.res, 200, { postseason });
+    },
+  },
+  {
+    method: 'POST',
+    pattern: /^\/leagues\/([^/]+)\/postseason\/([^/]+)\/modifiers$/,
+    handler: async (route) => {
+      const actor = requiredUser(route);
+      const b = await body(route);
+      const postseason = route.ctx.service.applyPostseasonModifiers(
+        actor,
+        decode(route.params[0]!),
+        decode(route.params[1]!),
+        b,
+      );
+      sendJson(route.res, 200, { postseason });
     },
   },
 ];

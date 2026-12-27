@@ -12,6 +12,7 @@ import type {
   HallOfFameEntry,
   LeagueState,
   LeagueSummary,
+  PostseasonState,
 } from '@trickfour/game-engine';
 import type { StoreKind } from '../persistence/types.js';
 
@@ -60,12 +61,14 @@ export interface ClanSnapshot {
   requests: Record<string, ClanJoinRequestRecord>;
   /** leagueId → 내전 리그 상태 (engine LeagueState) */
   leagues: Record<string, LeagueState>;
+  /** leagueId → 7단계 포스트시즌 상태 (시리즈·엔트리·세트 결과·베네핏/패널티) */
+  postseason: Record<string, PostseasonState>;
   /** clanId → 명예의 전당 기록(회차별 최신순 정렬은 조회 시) */
   hallOfFame: Record<string, HallOfFameEntry[]>;
 }
 
 export function emptyClanSnapshot(): ClanSnapshot {
-  return { clans: {}, members: {}, requests: {}, leagues: {}, hallOfFame: {} };
+  return { clans: {}, members: {}, requests: {}, leagues: {}, postseason: {}, hallOfFame: {} };
 }
 
 /** 클랜 저장소 — 인메모리 / JSON 파일 구현 */

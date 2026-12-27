@@ -22,6 +22,7 @@ import type { ClientAction, PublicUser } from '../net/protocol';
 import {
   addHallOfFame as addHallOfFameApi,
   addLeagueTeamMember,
+  applyPostseasonModifiers as applyPostseasonModifiersApi,
   completeClanLeague,
   createClan as createClanApi,
   createClanLeague,
@@ -31,6 +32,7 @@ import {
   fetchClanList,
   fetchLeague,
   fetchLeagueQueue,
+  fetchPostseason,
   joinClan as joinClanApi,
   joinLeague as joinLeagueApi,
   joinLeagueQueue as joinLeagueQueueApi,
@@ -38,22 +40,29 @@ import {
   leaveLeague as leaveLeagueApi,
   leaveLeagueQueue as leaveLeagueQueueApi,
   recordLeagueMatch,
+  recordPostseasonSetResult as recordPostseasonSetResultApi,
   resolveLeagueMatch as resolveLeagueMatchApi,
   setLeagueCaptain,
   startLeagueDraft,
+  startPostseason as startPostseasonApi,
+  submitPostseasonLineup as submitPostseasonLineupApi,
   updateClanMember as updateClanMemberApi,
   updateClanNotice as updateClanNoticeApi,
   updateLeagueSettings as updateLeagueSettingsApi,
 } from '../net/clanApi';
 import type {
   AddHallOfFameRequest,
+  ApplyPostseasonModifiersRequest,
   ClanDetail,
   ClanRole,
   CreateClanRequest,
   CreateLeagueRequest,
   JoinLeagueQueueRequest,
   LeagueDetail,
+  RecordPostseasonSetRequest,
   ResolveLeagueMatchRequest,
+  StartPostseasonRequest,
+  SubmitPostseasonLineupRequest,
 } from '../net/clanProtocol';
 import {
   AccountDeleteError,
@@ -661,6 +670,7 @@ export class AppController {
     const detail = demo.clanDetail();
     const league = demo.activeLeagueDetail() ?? this.store.getState().clan.league;
     const leagueQueue = league ? demo.leagueQueueSnapshot(league.id) : null;
+    const postseason = league ? demo.postseasonView(league.id) : null;
     const summary = {
       id: detail.id,
       name: detail.name,
@@ -682,6 +692,7 @@ export class AppController {
       detail,
       league,
       leagueQueue,
+      postseason,
       hallOfFame: detail.hallOfFame,
       ...extra,
     });
@@ -972,6 +983,12 @@ export class AppController {
       } catch {
         this.clanState({ leagueQueue: null });
       }
+      try {
+        const postseason = await fetchPostseason(ctx.serverUrl, ctx.token, leagueId);
+        this.clanState({ postseason });
+      } catch {
+        this.clanState({ postseason: null });
+      }
       this.store.setState({ route: 'league' });
     });
   }
@@ -992,6 +1009,29 @@ export class AppController {
       this.applyLeagueDetail(league);
       const queue = await fetchLeagueQueue(ctx.serverUrl, ctx.token, leagueId);
       this.clanState({ leagueQueue: queue });
+      try {
+        const postseason = await fetchPostseason(ctx.serverUrl, ctx.token, leagueId);
+        this.clanState({ postseason });
+      } catch {
+        this.clanState({ postseason: null });
+      }
+    });
+  }
+
+  /** 7단계: 포스트시즌 정보만 새로고침 (서버 GET /leagues/:leagueId/postseason) */
+  async refreshPostseason(): Promise<void> {
+    const clanState = this.store.getState().clan;
+    if (clanState.mode === 'demo' && this.clanDemo) {
+      this.syncDemoClan();
+      return;
+    }
+    const leagueId = clanState.league?.id;
+    if (!leagueId) return;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return;
+    await this.runClanAction('postseason:refresh', async () => {
+      const postseason = await fetchPostseason(ctx.serverUrl, ctx.token, leagueId);
+      this.clanState({ postseason });
     });
   }
 
@@ -1331,6 +1371,125 @@ export class AppController {
       this.applyLeagueDetail(league);
       this.showNotice('리그 규정을 수정했습니다.', 'success');
     });
+  }
+
+  // -------------------------------------------------------------------------
+  // 7단계: 포스트시즌 (조장 엔트리 선별 · 세트/에결 시리즈 · 지각/베네핏/패널티)
+  // -------------------------------------------------------------------------
+
+  async startPostseason(input: StartPostseasonRequest = {}): Promise<boolean> {
+    const clanState = this.store.getState().clan;
+    if (clanState.mode === 'demo' && this.clanDemo) {
+      try {
+        const postseason = this.clanDemo.startPostseason(input);
+        this.syncDemoClan({ postseason });
+        this.showNotice('포스트시즌을 시작했습니다. 조장 엔트리를 선별하세요.', 'success');
+        return true;
+      } catch (error) {
+        this.showNotice(messageOf(error, '포스트시즌을 시작하지 못했습니다.'), 'error');
+        return false;
+      }
+    }
+    const leagueId = clanState.league?.id;
+    if (!leagueId) return false;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return false;
+    const result = await this.runClanAction('postseason:start', async () => {
+      const postseason = await startPostseasonApi(ctx.serverUrl, ctx.token, leagueId, input);
+      this.clanState({ postseason });
+      this.showNotice('포스트시즌을 시작했습니다. 조장 엔트리를 선별하세요.', 'success');
+      return true;
+    });
+    return result === true;
+  }
+
+  async submitPostseasonLineup(seriesId: string, input: SubmitPostseasonLineupRequest): Promise<boolean> {
+    const clanState = this.store.getState().clan;
+    if (clanState.mode === 'demo' && this.clanDemo) {
+      try {
+        const postseason = this.clanDemo.submitPostseasonLineup(seriesId, input);
+        this.syncDemoClan({ postseason });
+        this.showNotice('포스트시즌 엔트리를 제출했습니다.', 'success');
+        return true;
+      } catch (error) {
+        this.showNotice(messageOf(error, '엔트리를 제출하지 못했습니다.'), 'error');
+        return false;
+      }
+    }
+    const leagueId = clanState.league?.id;
+    if (!leagueId) return false;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return false;
+    const result = await this.runClanAction(`postseason:lineup:${seriesId}`, async () => {
+      const postseason = await submitPostseasonLineupApi(ctx.serverUrl, ctx.token, leagueId, seriesId, input);
+      this.clanState({ postseason });
+      this.showNotice('포스트시즌 엔트리를 제출했습니다.', 'success');
+      return true;
+    });
+    return result === true;
+  }
+
+  async recordPostseasonSetResult(
+    seriesId: string,
+    setNumber: number,
+    input: RecordPostseasonSetRequest,
+  ): Promise<boolean> {
+    const clanState = this.store.getState().clan;
+    if (clanState.mode === 'demo' && this.clanDemo) {
+      try {
+        const postseason = this.clanDemo.recordPostseasonSetResult(seriesId, setNumber, input);
+        this.syncDemoClan({ postseason });
+        this.showNotice('포스트시즌 세트 결과를 기록했습니다.', 'success');
+        return true;
+      } catch (error) {
+        this.showNotice(messageOf(error, '세트 결과를 기록하지 못했습니다.'), 'error');
+        return false;
+      }
+    }
+    const leagueId = clanState.league?.id;
+    if (!leagueId) return false;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return false;
+    const result = await this.runClanAction(`postseason:set:${seriesId}:${setNumber}`, async () => {
+      const postseason = await recordPostseasonSetResultApi(
+        ctx.serverUrl,
+        ctx.token,
+        leagueId,
+        seriesId,
+        setNumber,
+        input,
+      );
+      this.clanState({ postseason });
+      this.showNotice('포스트시즌 세트 결과를 기록했습니다.', 'success');
+      return true;
+    });
+    return result === true;
+  }
+
+  async applyPostseasonModifiers(seriesId: string, input: ApplyPostseasonModifiersRequest): Promise<boolean> {
+    const clanState = this.store.getState().clan;
+    if (clanState.mode === 'demo' && this.clanDemo) {
+      try {
+        const postseason = this.clanDemo.applyPostseasonModifiers(seriesId, input);
+        this.syncDemoClan({ postseason });
+        this.showNotice('포스트시즌 베네핏/패널티를 적용했습니다.', 'success');
+        return true;
+      } catch (error) {
+        this.showNotice(messageOf(error, '베네핏/패널티를 적용하지 못했습니다.'), 'error');
+        return false;
+      }
+    }
+    const leagueId = clanState.league?.id;
+    if (!leagueId) return false;
+    const ctx = await this.clanServerContext();
+    if (!ctx) return false;
+    const result = await this.runClanAction(`postseason:modifiers:${seriesId}`, async () => {
+      const postseason = await applyPostseasonModifiersApi(ctx.serverUrl, ctx.token, leagueId, seriesId, input);
+      this.clanState({ postseason });
+      this.showNotice('포스트시즌 베네핏/패널티를 적용했습니다.', 'success');
+      return true;
+    });
+    return result === true;
   }
 
   async addHallOfFame(input: AddHallOfFameRequest): Promise<boolean> {

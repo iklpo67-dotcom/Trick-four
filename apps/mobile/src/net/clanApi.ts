@@ -8,6 +8,7 @@ import type { FetchLike } from './session';
 import type {
   AddHallOfFameRequest,
   AddHallOfFameResponse,
+  ApplyPostseasonModifiersRequest,
   ClanDetail,
   ClanJoinRequestInfo,
   ClanListResponse,
@@ -22,7 +23,12 @@ import type {
   LeagueQueueLeaveResponse,
   LeagueQueueSnapshot,
   LeaveClanResponse,
+  PostseasonResponse,
+  PostseasonView,
+  RecordPostseasonSetRequest,
   ResolveLeagueMatchRequest,
+  StartPostseasonRequest,
+  SubmitPostseasonLineupRequest,
 } from './clanProtocol';
 
 export class ClanApiError extends Error {
@@ -440,6 +446,88 @@ export async function addHallOfFame(
     { method: 'POST', token, body: input },
     fetchImpl,
   );
+}
+
+// ---------------------------------------------------------------------------
+// 7단계 — 포스트시즌 (엔트리 선별 · 세트/에결 시리즈 · 지각/베네핏/패널티)
+// ---------------------------------------------------------------------------
+
+export async function fetchPostseason(
+  serverUrl: string,
+  token: string | null,
+  leagueId: string,
+  fetchImpl?: FetchLike,
+): Promise<PostseasonView> {
+  const data = await requestJson<PostseasonResponse>(serverUrl, `/leagues/${seg(leagueId)}/postseason`, { token }, fetchImpl);
+  return data.postseason;
+}
+
+export async function startPostseason(
+  serverUrl: string,
+  token: string,
+  leagueId: string,
+  input: StartPostseasonRequest = {},
+  fetchImpl?: FetchLike,
+): Promise<PostseasonView> {
+  const data = await requestJson<PostseasonResponse>(
+    serverUrl,
+    `/leagues/${seg(leagueId)}/postseason/start`,
+    { method: 'POST', token, body: input },
+    fetchImpl,
+  );
+  return data.postseason;
+}
+
+export async function submitPostseasonLineup(
+  serverUrl: string,
+  token: string,
+  leagueId: string,
+  seriesId: string,
+  input: SubmitPostseasonLineupRequest,
+  fetchImpl?: FetchLike,
+): Promise<PostseasonView> {
+  const data = await requestJson<PostseasonResponse>(
+    serverUrl,
+    `/leagues/${seg(leagueId)}/postseason/${seg(seriesId)}/lineup`,
+    { method: 'POST', token, body: input },
+    fetchImpl,
+  );
+  return data.postseason;
+}
+
+export async function recordPostseasonSetResult(
+  serverUrl: string,
+  token: string,
+  leagueId: string,
+  seriesId: string,
+  setNumber: number,
+  input: RecordPostseasonSetRequest,
+  fetchImpl?: FetchLike,
+): Promise<PostseasonView> {
+  const data = await requestJson<PostseasonResponse>(
+    serverUrl,
+    `/leagues/${seg(leagueId)}/postseason/${seg(seriesId)}/sets/${seg(String(setNumber))}/result`,
+    { method: 'POST', token, body: input },
+    fetchImpl,
+  );
+  return data.postseason;
+}
+
+export async function applyPostseasonModifiers(
+  serverUrl: string,
+  token: string,
+  leagueId: string,
+  seriesId: string,
+  input: ApplyPostseasonModifiersRequest,
+  fetchImpl?: FetchLike,
+): Promise<PostseasonView> {
+  const data = await requestJson<PostseasonResponse>(
+    serverUrl,
+    `/leagues/${seg(leagueId)}/postseason/${seg(seriesId)}/modifiers`,
+    { method: 'POST', token, body: input },
+    fetchImpl,
+  );
+  return data.postseason;
 }
 
 export type { ClanJoinRequestInfo };

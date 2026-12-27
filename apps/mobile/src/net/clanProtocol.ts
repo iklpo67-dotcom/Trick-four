@@ -21,7 +21,18 @@ import type {
   MaxGamesMode,
   PartnerLimitMode,
   PlayerPointsRow,
+  PostseasonEligibilityRow,
   PostseasonFormat,
+  PostseasonLineupSetView,
+  PostseasonLineupView,
+  PostseasonModifiers,
+  PostseasonSeriesStatus,
+  PostseasonSeriesView,
+  PostseasonSetResult,
+  PostseasonSetView,
+  PostseasonStatus,
+  PostseasonTeamModifier,
+  PostseasonView,
   StandingRow,
 } from '@trickfour/game-engine';
 
@@ -41,7 +52,18 @@ export type {
   MaxGamesMode,
   PartnerLimitMode,
   PlayerPointsRow,
+  PostseasonEligibilityRow,
   PostseasonFormat,
+  PostseasonLineupSetView,
+  PostseasonLineupView,
+  PostseasonModifiers,
+  PostseasonSeriesStatus,
+  PostseasonSeriesView,
+  PostseasonSetResult,
+  PostseasonSetView,
+  PostseasonStatus,
+  PostseasonTeamModifier,
+  PostseasonView,
   StandingRow,
 };
 
@@ -246,4 +268,60 @@ export interface HallOfFameListResponse {
 export interface AddHallOfFameResponse {
   entry: HallOfFameEntry;
   entries: HallOfFameEntry[];
+}
+
+// ---------------------------------------------------------------------------
+// 7단계 — 포스트시즌 엔트리·세트/에결 시리즈·지각/베네핏/패널티
+// ---------------------------------------------------------------------------
+
+export interface StartPostseasonRequest {
+  maxSets?: number;
+  winsRequired?: number;
+  hasAceMatch?: boolean;
+  minGamesForPostseason?: number;
+  allowIneligiblePlayers?: boolean;
+  allowDuplicateSetPlayers?: boolean;
+  voiceChatRequired?: boolean;
+}
+
+export interface PostseasonLineupSetRequest {
+  setNumber: number;
+  playerIds: [string, string] | string[];
+}
+
+export interface SubmitPostseasonLineupRequest {
+  teamId: string;
+  sets: PostseasonLineupSetRequest[];
+  acePlayerIds?: string[];
+}
+
+export interface RecordPostseasonSetRequest {
+  scoreA: number;
+  scoreB: number;
+  adjustmentA?: number;
+  adjustmentB?: number;
+  lateMinutes?: number | null;
+  lateTeamId?: string | null;
+  note?: string;
+}
+
+export interface PostseasonModifierTeamPatch {
+  teamId: string;
+  benefitSetNumbers?: number[];
+  benefitPoints?: number;
+  penaltySetNumbers?: number[];
+  penaltyPoints?: number;
+  allGamesPenalty?: number;
+  bannedCombosMemo?: string;
+  note?: string;
+}
+
+export interface ApplyPostseasonModifiersRequest {
+  teams?: PostseasonModifierTeamPatch[];
+  notes?: string[];
+  applied?: boolean;
+}
+
+export interface PostseasonResponse {
+  postseason: PostseasonView;
 }

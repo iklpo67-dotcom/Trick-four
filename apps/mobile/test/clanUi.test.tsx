@@ -225,3 +225,139 @@ describe('ClanScreen / LeagueScreen — 체험 모드 흐름 렌더', () => {
     expect(html).not.toContain('리그 조기 종료');
   });
 });
+
+describe('LeagueScreen 7단계 — 🔥 포스트시즌 (엔트리·스코어보드·베네핏/패널티·화공 필수)', () => {
+  async function completeDemoLeague() {
+    appController.startClanDemo();
+    const leagueId = appController.store.getState().clan.detail!.leagues[0]!.id;
+    await appController.openLeague(leagueId);
+    await appController.setLeagueCaptain(DEMO_ME_ID, true);
+    await appController.setLeagueCaptain('demo-m2', true);
+    await appController.setLeagueCaptain('demo-m3', true);
+    await appController.startLeagueDraft();
+    let league = appController.store.getState().clan.league!;
+    let guard = 0;
+    while (league.status === 'DRAFTING') {
+      await appController.draftLeaguePick(league.draft.pool[0]!.userId);
+      league = appController.store.getState().clan.league!;
+      guard += 1;
+      if (guard > 20) throw new Error('draft runaway');
+    }
+    const slotOf = new Map(league.teams.map((team) => [team.id, team.slot]));
+    for (const match of league.matches) {
+      const aWins = (slotOf.get(match.teamAId) ?? 0) < (slotOf.get(match.teamBId) ?? 0);
+      await appController.recordLeagueMatchResult(match.id, aWins ? 100 : 60, aWins ? 60 : 100);
+    }
+    return appController.store.getState().clan.league!;
+  }
+
+  it('리그 종료 후 포스트시즌 시작 전: 🔥 포스트시즌 카드·화공 필수·최소 출전 7판 자격 현황·포스트시즌 시작 버튼', async () => {
+    await completeDemoLeague();
+    const html = renderToStaticMarkup(<LeagueScreen />);
+    expect(html).toContain('🔥 포스트시즌');
+    expect(html).toContain('포스트시즌 시작');
+    expect(html).toContain('포스트시즌 자동 포맷 · 참가 8명');
+    expect(html).toContain('커스텀 5판 3선');
+    expect(html).toContain('화공');
+    expect(html).toContain('필수');
+    expect(html).toContain('최소 출전 7판 자격');
+    expect(html).toContain('최소 출전 자격 현황 (0/8명');
+    expect(html).toContain('기준 7판');
+    expect(html).toContain('⚠️');
+    expect(html).toContain('(2판)');
+  });
+
+  it('시작 후: 시리즈 스코어보드·엔트리 선별·세트 결과(지각/보정)·순위별 베네핏/패널티 카드·우승 확정', async () => {
+    const league = await completeDemoLeague();
+    const [team0, team1, team2] = league.teams;
+    expect(await appController.startPostseason({ minGamesForPostseason: 0 })).toBe(true);
+    let postseason = appController.store.getState().clan.postseason!;
+    const semi = postseason.series[0]!;
+    expect(semi.teamAId).toBe(team1!.id);
+    expect(semi.teamBId).toBe(team2!.id);
+
+    let html = renderToStaticMarkup(<LeagueScreen />);
+    expect(html).toContain('🔥 포스트시즌');
+    expect(html).toContain('진행 중');
+    expect(html).toContain('포스트시즌 준결승 · 준결승');
+    expect(html).toContain('불꽃전기 팀 0 : 0 배선장인 팀 (커스텀 5판 3선)');
+    expect(html).toContain('선승 3');
+    expect(html).toContain('엔트리 선별');
+    expect(html).toContain('엔트리 미제출');
+    expect(html).toContain('결과 입력');
+    expect(html).toContain('🎯 최소 출전 자격 현황 (기준 0판)');
+    expect(html).toContain('자격 충족 (2판)');
+    expect(html).toContain('🎁 순위별 베네핏/패널티');
+    expect(html).toContain('확인·적용');
+    expect(html).toContain('🥇 1등조');
+    expect(html).toContain('2개 조합 금지');
+    expect(html).toContain('랜덤 2게임 +100점');
+    expect(html).toContain('🥉 3등조');
+    expect(html).toContain('랜덤 3게임 -100점');
+
+    // 조장 엔트리 제출 (관리자 대리) — 세트 1: 배선장인 + 계전기박사
+    expect(
+      await appController.submitPostseasonLineup(semi.id, {
+        teamId: team2!.id,
+        sets: [{ setNumber: 1, playerIds: ['demo-m3', 'demo-m6'] }],
+      }),
+    ).toBe(true);
+    html = renderToStaticMarkup(<LeagueScreen />);
+    expect(html).toContain('엔트리 제출됨');
+    expect(html).toContain('엔트리 수정');
+    expect(html).toContain('세트 1: 배선장인 + 계전기박사');
+    expect(html).toContain('제출: 길현(나) (관리자 대리)');
+
+    // 세트 결과: 5분 지각 -100점 (팀 A 지각) → 60-100 = -40 : 100 → 팀 B 승
+    expect(
+      await appController.recordPostseasonSetResult(semi.id, 1, {
+        scoreA: 60,
+        scoreB: 100,
+        lateMinutes: 5,
+        lateTeamId: team1!.id,
+      }),
+    ).toBe(true);
+    html = renderToStaticMarkup(<LeagueScreen />);
+    expect(html).toContain('불꽃전기 팀 0 : 1 배선장인 팀 (커스텀 5판 3선)');
+    expect(html).toContain('-40 : 100');
+    expect(html).toContain('5분 지각 -100점');
+    expect(html).toContain('배선장인 팀 승');
+    expect(html).toContain('수정');
+
+    // 베네핏/패널티 적용 → 적용됨 표시 (난수 초안 대신 세트 결과가 고정되도록 명시 적용)
+    expect(
+      await appController.applyPostseasonModifiers(semi.id, {
+        applied: true,
+        teams: [
+          { teamId: team0!.id, benefitSetNumbers: [2], benefitPoints: 100 },
+          { teamId: team1!.id, benefitSetNumbers: [], penaltySetNumbers: [], allGamesPenalty: 0 },
+          { teamId: team2!.id, benefitSetNumbers: [], penaltySetNumbers: [], allGamesPenalty: 0 },
+        ],
+      }),
+    ).toBe(true);
+    html = renderToStaticMarkup(<LeagueScreen />);
+    expect(html).toContain('적용됨 — 세트 결과에 베네핏/패널티가 자동 반영됩니다.');
+    expect(html).toContain('확인·수정');
+
+    // 준결승 마무리 (팀 B 3승) → 결승 자동 생성 → 결승 (팀 A 3승) → 포스트시즌 우승
+    await appController.recordPostseasonSetResult(semi.id, 2, { scoreA: 10, scoreB: 1000 });
+    await appController.recordPostseasonSetResult(semi.id, 3, { scoreA: 10, scoreB: 1000 });
+    postseason = appController.store.getState().clan.postseason!;
+    expect(postseason.series).toHaveLength(2);
+    const final = postseason.series[1]!;
+    expect(final.teamAId).toBe(team0!.id);
+    expect(final.teamBId).toBe(team2!.id);
+    await appController.recordPostseasonSetResult(final.id, 1, { scoreA: 1000, scoreB: 10 });
+    await appController.recordPostseasonSetResult(final.id, 2, { scoreA: 1000, scoreB: 10 });
+    await appController.recordPostseasonSetResult(final.id, 3, { scoreA: 1000, scoreB: 10 });
+    postseason = appController.store.getState().clan.postseason!;
+    expect(postseason.status).toBe('COMPLETED');
+    expect(postseason.championTeamName).toBe('길현(나) 팀');
+
+    html = renderToStaticMarkup(<LeagueScreen />);
+    expect(html).toContain('🏆 포스트시즌 우승: 길현(나) 팀');
+    expect(html).toContain('포스트시즌 결승 · 결승');
+    expect(html).toContain('🏆 시리즈 우승: 길현(나) 팀');
+    expect(html).toContain('길현(나) 팀 3 : 0 배선장인 팀 (커스텀 5판 3선)');
+  });
+});

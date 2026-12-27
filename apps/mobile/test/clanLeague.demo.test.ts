@@ -11,7 +11,6 @@ vi.mock('expo-secure-store', () => ({
 }));
 
 import { LocalClanDemo, DEMO_CLAN_NAME, DEMO_INVITE_CODE, DEMO_ME_ID } from '../src/state/localClanDemo';
-
 describe('LocalClanDemo — 서버 없이 체험 모드', () => {
   it('샘플 클랜(클랜장 나 + 멤버 7명 = 8명)과 대기 중 가입 신청 1명을 만든다', () => {
     const demo = new LocalClanDemo({ now: () => Date.parse('2026-12-27T09:00:00.000Z') });
@@ -456,5 +455,232 @@ describe('6단계 체험 모드 — 자동 2:2 매칭·규정·판정·명예의
     });
     expect(updated[0]!.members.map((m) => m.nickname)).toEqual(['차단기헌터', '배선장인']);
     expect(demo.clanDetail().hallOfFame[0]!.season).toBe('35회');
+  });
+});
+
+describe('7단계 체험 모드 — 포스트시즌 엔트리 선별 · 세트/에결 · 지각 · 베네핏/패널티', () => {
+  function setupCompletedDemo() {
+    const nowMs = Date.parse('2026-12-27T09:00:00.000Z');
+    const demo = new LocalClanDemo({ now: () => nowMs, rng: () => 0.42 });
+    let league = demo.startDefaultLeague();
+    demo.toggleCaptain(DEMO_ME_ID);
+    demo.toggleCaptain('demo-m2');
+    demo.toggleCaptain('demo-m3');
+    league = demo.startDraft();
+    while (league.status === 'DRAFTING') league = demo.draftPick(league.draft.pool[0]!.userId);
+    const slotOf = new Map(league.teams.map((team) => [team.id, team.slot]));
+    for (const match of league.matches) {
+      const aWins = (slotOf.get(match.teamAId) ?? 0) < (slotOf.get(match.teamBId) ?? 0);
+      league = demo.recordMatchResult(match.id, aWins ? 100 : 60, aWins ? 60 : 100);
+    }
+    expect(league.status).toBe('COMPLETED');
+    return { demo, league };
+  }
+
+  it('포스트시즌 시작 → 조장 엔트리 선별 → 세트 결과(지각/베네핏) → 결승 → 포스트시즌 우승 확정', () => {
+    const { demo, league } = setupCompletedDemo();
+    const [team0, team1, team2] = league.teams;
+
+    const before = demo.postseasonView();
+    expect(before).toMatchObject({
+      started: false,
+      status: 'NOT_STARTED',
+      formatLabel: '커스텀 5판 3선',
+      maxSets: 5,
+      winsRequired: 3,
+      minGamesForPostseason: 7,
+      voiceChatRequired: true,
+      canManage: true,
+      canStart: true,
+      myCaptainTeamIds: [team0!.id],
+    });
+    expect(before.voiceChatNotice).toContain('화공');
+    expect(before.eligibility).toHaveLength(8);
+    expect(before.eligibility.every((row) => row.gamesPlayed === 2 && row.eligible === false)).toBe(true);
+
+    // 리그가 종료되지 않았으면 시작 불가
+    const fresh = new LocalClanDemo({ now: () => Date.parse('2026-12-27T09:00:00.000Z') });
+    fresh.startDefaultLeague();
+    expect(() => fresh.startPostseason()).toThrow(/종료/);
+
+    // 3개 조 → 2위 vs 3위 준결승 1시리즈 (1위는 결승 직행)
+    const ps = demo.startPostseason({ allowIneligiblePlayers: true });
+    expect(ps).toMatchObject({ started: true, status: 'ACTIVE', allowIneligiblePlayers: true });
+    expect(ps.series).toHaveLength(1);
+    const semi = ps.series[0]!;
+    expect(semi).toMatchObject({
+      stage: 'semifinal',
+      teamARank: 2,
+      teamBRank: 3,
+      teamAId: team1!.id,
+      teamBId: team2!.id,
+      totalRounds: 2,
+      status: 'SCHEDULED',
+      voiceChatRequired: true,
+    });
+    expect(ps.modifiers).not.toBeNull();
+    expect(ps.modifiers!.applied).toBe(false);
+    expect(ps.modifiers!.teams.find((team) => team.rank === 1)).toMatchObject({
+      benefitPoints: 100,
+      bannedCombosMemo: '2개 조합 금지',
+    });
+    expect(ps.modifiers!.teams.find((team) => team.rank === 3)!.penaltySetNumbers).toHaveLength(3);
+
+    // 중복 시작 거부
+    expect(() => demo.startPostseason()).toThrow(/이미/);
+
+    // 조장 엔트리: 팀 2(배선장인 팀 = 3위) 조원 m3·m6·m7 — 같은 세트 중복 불가, 시리즈 내 중복은 기본 차단
+    expect(() =>
+      demo.submitPostseasonLineup(semi.id, {
+        teamId: team2!.id,
+        sets: [
+          { setNumber: 1, playerIds: ['demo-m3', 'demo-m6'] },
+          { setNumber: 2, playerIds: ['demo-m3', 'demo-m7'] },
+        ],
+      }),
+    ).toThrow(/중복 출전/);
+    const withLineup = demo.submitPostseasonLineup(semi.id, {
+      teamId: team2!.id,
+      sets: [{ setNumber: 1, playerIds: ['demo-m3', 'demo-m6'] }],
+    });
+    const lineupView = withLineup.series[0]!.lineups.find((entry) => entry.teamId === team2!.id)!;
+    expect(lineupView).toMatchObject({ submitted: true, proxy: true });
+    expect(lineupView.sets[0]).toMatchObject({ playerNames: ['배선장인', '계전기박사'] });
+
+    // 베네핏/패널티 적용: 1등조(길현(나) 팀) 세트 2 +100, 3등조 랜덤 패널티는 비워서 세트 결과를 고정
+    const withMods = demo.applyPostseasonModifiers(semi.id, {
+      applied: true,
+      teams: [
+        { teamId: team0!.id, benefitSetNumbers: [2], benefitPoints: 100, bannedCombosMemo: '2개 조합 금지' },
+        { teamId: team1!.id, benefitSetNumbers: [], penaltySetNumbers: [], allGamesPenalty: 0 },
+        { teamId: team2!.id, benefitSetNumbers: [], penaltySetNumbers: [], allGamesPenalty: 0 },
+      ],
+    });
+    expect(withMods.modifiers).toMatchObject({ applied: true });
+
+    // 준결승 세트 1: 팀 3위 승 / 세트 2: 팀 A 5분 지각 -100 → 팀 B 승 / 세트 3: 팀 B 승 → 3승 → 결승 자동 생성
+    demo.recordPostseasonSetResult(semi.id, 1, { scoreA: 60, scoreB: 100 });
+    const late = demo.recordPostseasonSetResult(semi.id, 2, {
+      scoreA: 100,
+      scoreB: 200,
+      lateMinutes: 5,
+      lateTeamId: team1!.id,
+    });
+    expect(late.series[0]!.sets[1]).toMatchObject({
+      lateMinutes: 5,
+      lateAdjustment: -100,
+      effectiveScoreA: 0,
+      effectiveScoreB: 200,
+      winnerTeamId: team2!.id,
+    });
+    const afterSemi = demo.recordPostseasonSetResult(semi.id, 3, { scoreA: 60, scoreB: 100 });
+    expect(afterSemi.series[0]).toMatchObject({ status: 'COMPLETED', winsB: 3, winnerTeamName: team2!.name });
+    expect(afterSemi.series).toHaveLength(2);
+    const final = afterSemi.series[1]!;
+    expect(final).toMatchObject({
+      stage: 'final',
+      title: '포스트시즌 결승',
+      teamAId: team0!.id,
+      teamBId: team2!.id,
+      teamARank: 1,
+      teamBRank: 3,
+      status: 'SCHEDULED',
+    });
+    expect(afterSemi.status).toBe('ACTIVE');
+
+    // 결승: 1등조(팀 A) 베네핏 세트 2 +100 → 세트 1 팀 B, 세트 2·3·4 팀 A → 3승 → 포스트시즌 우승
+    demo.recordPostseasonSetResult(final.id, 1, { scoreA: 60, scoreB: 100 });
+    const finalSet2 = demo.recordPostseasonSetResult(final.id, 2, { scoreA: 100, scoreB: 120 });
+    expect(finalSet2.series[1]!.sets[1]).toMatchObject({
+      modifierAdjustmentA: 100,
+      effectiveScoreA: 200,
+      effectiveScoreB: 120,
+      winnerTeamId: team0!.id,
+    });
+    demo.recordPostseasonSetResult(final.id, 3, { scoreA: 100, scoreB: 80 });
+    const done = demo.recordPostseasonSetResult(final.id, 4, { scoreA: 100, scoreB: 70 });
+    expect(done.status).toBe('COMPLETED');
+    expect(done.championTeamId).toBe(team0!.id);
+    expect(done.championTeamName).toBe('길현(나) 팀');
+    expect(done.series[1]).toMatchObject({ status: 'COMPLETED', winsA: 3, winsB: 1, winnerTeamName: team0!.name });
+    expect(done.series[1]!.scoreLabel).toBe(`${team0!.name} 3 : 1 ${team2!.name} (커스텀 5판 3선)`);
+    // 종료 후 추가 결과 입력 불가
+    expect(() => demo.recordPostseasonSetResult(final.id, 5, { scoreA: 100, scoreB: 0 })).toThrow(/종료/);
+  });
+
+  it('AppController 체험 모드: 리그 종료 → startPostseason → 엔트리 제출 → 세트 결과 → 베네핏 적용이 상태에 반영된다', async () => {
+    const { AppController } = await import('../src/state/appController');
+    const controller = new AppController();
+    await controller.init();
+    controller.startClanDemo();
+    const leagueId = controller.store.getState().clan.detail!.leagues[0]!.id;
+    await controller.openLeague(leagueId);
+    expect(controller.store.getState().clan.postseason).toMatchObject({ started: false, status: 'NOT_STARTED' });
+
+    await controller.setLeagueCaptain(DEMO_ME_ID, true);
+    await controller.setLeagueCaptain('demo-m2', true);
+    await controller.setLeagueCaptain('demo-m3', true);
+    await controller.startLeagueDraft();
+    let league = controller.store.getState().clan.league!;
+    let guard = 0;
+    while (league.status === 'DRAFTING') {
+      await controller.draftLeaguePick(league.draft.pool[0]!.userId);
+      league = controller.store.getState().clan.league!;
+      guard += 1;
+      if (guard > 20) throw new Error('draft runaway');
+    }
+    const slotOf = new Map(league.teams.map((team) => [team.id, team.slot]));
+    for (const match of league.matches) {
+      const aWins = (slotOf.get(match.teamAId) ?? 0) < (slotOf.get(match.teamBId) ?? 0);
+      await controller.recordLeagueMatchResult(match.id, aWins ? 100 : 60, aWins ? 60 : 100);
+    }
+    league = controller.store.getState().clan.league!;
+    expect(league.status).toBe('COMPLETED');
+    expect(controller.store.getState().clan.postseason).toMatchObject({ started: false, canStart: true });
+
+    // 최소 판수 0으로 시작 (체험용)
+    const started = await controller.startPostseason({ minGamesForPostseason: 0 });
+    expect(started).toBe(true);
+    let postseason = controller.store.getState().clan.postseason!;
+    expect(postseason.started).toBe(true);
+    expect(postseason.series).toHaveLength(1);
+    const semi = postseason.series[0]!;
+    expect(postseason.eligibility.every((row) => row.eligible)).toBe(true);
+
+    const [team0, , team2] = league.teams;
+    const lineupSaved = await controller.submitPostseasonLineup(semi.id, {
+      teamId: team2!.id,
+      sets: [{ setNumber: 1, playerIds: ['demo-m3', 'demo-m6'] }],
+    });
+    expect(lineupSaved).toBe(true);
+    postseason = controller.store.getState().clan.postseason!;
+    expect(postseason.series[0]!.lineups.find((entry) => entry.teamId === team2!.id)!.submitted).toBe(true);
+
+    const modsSaved = await controller.applyPostseasonModifiers(semi.id, {
+      applied: true,
+      teams: [
+        { teamId: team0!.id, benefitSetNumbers: [1], benefitPoints: 100 },
+        { teamId: team2!.id, benefitSetNumbers: [], penaltySetNumbers: [], allGamesPenalty: 0 },
+      ],
+    });
+    expect(modsSaved).toBe(true);
+    expect(controller.store.getState().clan.postseason!.modifiers!.applied).toBe(true);
+
+    const setSaved = await controller.recordPostseasonSetResult(semi.id, 1, { scoreA: 60, scoreB: 100 });
+    expect(setSaved).toBe(true);
+    postseason = controller.store.getState().clan.postseason!;
+    expect(postseason.series[0]!.sets[0]).toMatchObject({ status: 'completed', effectiveScoreA: 60, effectiveScoreB: 100, winnerTeamId: team2!.id });
+
+    // 오류(중복 출전)는 공지로 안내되고 상태는 유지된다
+    const dup = await controller.submitPostseasonLineup(semi.id, {
+      teamId: team2!.id,
+      sets: [
+        { setNumber: 1, playerIds: ['demo-m3', 'demo-m6'] },
+        { setNumber: 2, playerIds: ['demo-m3', 'demo-m7'] },
+      ],
+    });
+    expect(dup).toBe(false);
+    expect(controller.store.getState().notice?.kind).toBe('error');
+    expect(controller.store.getState().notice?.text).toContain('중복 출전');
   });
 });

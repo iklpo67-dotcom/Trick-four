@@ -6,7 +6,16 @@ import { BottomNav } from '../components/BottomNav';
 import { Button } from '../components/Button';
 import { LeagueRuleEditor } from '../components/LeagueRuleEditor';
 import { ModalSheet } from '../components/ModalSheet';
-import type { LeagueMatchInfo, LeagueRules, LeagueTeamInfo } from '@trickfour/game-engine';
+import type {
+  LeagueDetail,
+  LeagueMatchInfo,
+  LeagueRules,
+  LeagueTeamInfo,
+  PostseasonModifiers,
+  PostseasonSeriesView,
+  PostseasonTeamModifier,
+  PostseasonView,
+} from '@trickfour/game-engine';
 import type { LeagueQueueMode } from '../net/clanProtocol';
 import { appController } from '../state/appController';
 import { DEMO_ME_ID } from '../state/localClanDemo';
@@ -49,6 +58,12 @@ export function LeagueScreen() {
     if (league && league.status === 'ACTIVE') void appController.refreshLeagueQueue();
   }, [league?.id, league?.status]);
 
+  useEffect(() => {
+    if (!league) return;
+    const current = clanState.postseason;
+    if (!current || current.leagueId !== league.id) void appController.refreshPostseason();
+  }, [league?.id, league?.status, clanState.postseason?.leagueId]);
+
   const myId = clanState.mode === 'demo' ? DEMO_ME_ID : (state.user?.userId ?? null);
   const demo = clanState.mode === 'demo';
   const canManage = league?.canManage ?? false;
@@ -60,6 +75,7 @@ export function LeagueScreen() {
     : (myTeammates[0]?.userId ?? null);
   const myPoints = myId ? (league?.playerPoints.find((row) => row.userId === myId) ?? null) : null;
   const autoMatches = league?.matches.filter((match) => match.source === 'auto') ?? [];
+  const postseason = clanState.postseason && clanState.postseason.leagueId === league?.id ? clanState.postseason : null;
 
   const assignedIds = useMemo(() => {
     const set = new Set<string>();
@@ -871,6 +887,11 @@ export function LeagueScreen() {
               ) : null}
             </View>
 
+            {/* 7단계: 포스트시즌 — 조장 엔트리 선별 · 세트/에결 시리즈 · 지각/베네핏/패널티 */}
+            {league.status === 'COMPLETED' && postseason ? (
+              <PostseasonPanel league={league} postseason={postseason} myId={myId} canManage={canManage} />
+            ) : null}
+
             {/* 팀 로스터 + 진행 중 새 클랜원 추가 */}
             <View style={styles.card}>
               <Text style={styles.sectionTitle}>팀 로스터 (인원 제한 없음)</Text>
@@ -1213,6 +1234,982 @@ export function LeagueScreen() {
         ) : null}
       </ModalSheet>
     </View>
+  );
+}
+
+interface PostseasonSetTarget {
+  seriesId: string;
+  setNumber: number;
+  isAceMatch: boolean;
+  teamAId: string;
+  teamBId: string;
+  teamAName: string;
+  teamBName: string;
+  scoreA: string;
+  scoreB: string;
+  late: 'none' | '5' | '15';
+  lateTeamId: string | null;
+  adjustmentA: number;
+  adjustmentB: number;
+  note: string;
+}
+
+interface ModifierTeamDraft {
+  benefitSetNumbers: string;
+  benefitPoints: string;
+  penaltySetNumbers: string;
+  penaltyPoints: string;
+  allGamesPenalty: string;
+  bannedCombosMemo: string;
+  note: string;
+}
+
+function rankEmoji(rank: number): string {
+  if (rank === 1) return '🥇';
+  if (rank === 2) return '🥈';
+  if (rank === 3) return '🥉';
+  return '4️⃣';
+}
+
+function modifierSummary(team: PostseasonTeamModifier): string {
+  const parts: string[] = [];
+  if (team.benefitSetNumbers.length > 0 && team.benefitPoints !== 0) {
+    parts.push(
+      `랜덤 ${team.benefitSetNumbers.length}게임 ${team.benefitPoints > 0 ? '+' : ''}${team.benefitPoints}점 (${team.benefitSetNumbers.join(', ')}세트)`,
+    );
+  }
+  if (team.penaltySetNumbers.length > 0 && team.penaltyPoints !== 0) {
+    parts.push(`랜덤 ${team.penaltySetNumbers.length}게임 ${team.penaltyPoints}점 (${team.penaltySetNumbers.join(', ')}세트)`);
+  }
+  if (team.allGamesPenalty !== 0) parts.push(`모든 경기 ${team.allGamesPenalty}점`);
+  return parts.length > 0 ? parts.join(' · ') : '베네핏/패널티 없음';
+}
+
+function parseSetNumberList(text: string): number[] {
+  return text
+    .split(/[^0-9]+/)
+    .map((part) => Number(part))
+    .filter((value) => Number.isInteger(value) && value >= 1);
+}
+
+/** 7단계: 포스트시즌 패널 — 조장 엔트리 선별 · 시리즈 스코어보드 · 세트 결과(지각/베네핏) · 순위별 베네핏/패널티 */
+function PostseasonPanel({
+  league,
+  postseason,
+  myId,
+  canManage,
+}: {
+  league: LeagueDetail;
+  postseason: PostseasonView;
+  myId: string | null;
+  canManage: boolean;
+}) {
+  const [busy, setBusy] = useState<string | null>(null);
+
+  const [startOpen, setStartOpen] = useState(false);
+  const [startMinGames, setStartMinGames] = useState(String(postseason.minGamesForPostseason));
+  const [startAllowIneligible, setStartAllowIneligible] = useState(postseason.allowIneligiblePlayers);
+  const [startAllowDuplicate, setStartAllowDuplicate] = useState(postseason.allowDuplicateSetPlayers);
+
+  const [lineupTarget, setLineupTarget] = useState<{ seriesId: string; teamId: string } | null>(null);
+  const [lineupSets, setLineupSets] = useState<Record<number, string[]>>({});
+  const [acePicks, setAcePicks] = useState<string[]>([]);
+
+  const [setTarget, setSetTarget] = useState<PostseasonSetTarget | null>(null);
+
+  const [modOpen, setModOpen] = useState(false);
+  const [modDrafts, setModDrafts] = useState<Record<string, ModifierTeamDraft>>({});
+  const [modNotes, setModNotes] = useState('');
+
+  const myTeamId = myId
+    ? (league.teams.find((team) => team.members.some((member) => member.userId === myId))?.id ?? null)
+    : null;
+  const eligibilityByUser = useMemo(
+    () => new Map(postseason.eligibility.map((row) => [row.userId, row])),
+    [postseason.eligibility],
+  );
+
+  const run = async <T,>(key: string, action: () => Promise<T>): Promise<T | undefined> => {
+    if (busy) return undefined;
+    setBusy(key);
+    try {
+      return await action();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const openStart = () => {
+    setStartMinGames(String(postseason.minGamesForPostseason));
+    setStartAllowIneligible(postseason.allowIneligiblePlayers);
+    setStartAllowDuplicate(postseason.allowDuplicateSetPlayers);
+    setStartOpen(true);
+  };
+
+  const submitStart = async () => {
+    const minGames = Number(startMinGames);
+    if (!Number.isInteger(minGames) || minGames < 0 || minGames > 1000) {
+      appController.showNotice('최소 출전 판수는 0 이상의 정수로 입력하세요.', 'error');
+      return;
+    }
+    const ok = await run('postseason:start', () =>
+      appController.startPostseason({
+        minGamesForPostseason: minGames,
+        allowIneligiblePlayers: startAllowIneligible,
+        allowDuplicateSetPlayers: startAllowDuplicate,
+        voiceChatRequired: postseason.voiceChatRequired,
+      }),
+    );
+    if (ok) setStartOpen(false);
+  };
+
+  const openLineup = (series: PostseasonSeriesView, teamId: string) => {
+    const lineup = series.lineups.find((entry) => entry.teamId === teamId);
+    const initial: Record<number, string[]> = {};
+    for (const set of lineup?.sets ?? []) initial[set.setNumber] = [...set.playerIds];
+    setLineupSets(initial);
+    setAcePicks(lineup ? [...lineup.acePlayerIds] : []);
+    setLineupTarget({ seriesId: series.id, teamId });
+  };
+
+  const toggleLineupPlayer = (setNumber: number, userId: string) => {
+    setLineupSets((prev) => {
+      const current = prev[setNumber] ?? [];
+      if (current.includes(userId)) {
+        return { ...prev, [setNumber]: current.filter((id) => id !== userId) };
+      }
+      if (current.length >= 2) {
+        appController.showNotice('각 세트는 2명만 선택할 수 있습니다. 한 명을 빼고 다시 선택하세요.', 'info');
+        return prev;
+      }
+      return { ...prev, [setNumber]: [...current, userId] };
+    });
+  };
+
+  const toggleAcePick = (userId: string) => {
+    setAcePicks((prev) => {
+      if (prev.includes(userId)) return prev.filter((id) => id !== userId);
+      if (prev.length >= 2) {
+        appController.showNotice('에결 멤버는 최대 2명까지 선택할 수 있습니다.', 'info');
+        return prev;
+      }
+      return [...prev, userId];
+    });
+  };
+
+  const submitLineup = async () => {
+    if (!lineupTarget) return;
+    const series = postseason.series.find((entry) => entry.id === lineupTarget.seriesId);
+    if (!series) return;
+    const sets = Object.entries(lineupSets)
+      .filter(([, ids]) => ids.length > 0)
+      .map(([setNumber, ids]) => ({ setNumber: Number(setNumber), playerIds: ids }));
+    if (sets.some((entry) => entry.playerIds.length !== 2)) {
+      appController.showNotice('각 세트는 정확히 2명을 선택해야 합니다. (선택 중인 세트를 비우거나 2명을 채우세요)', 'error');
+      return;
+    }
+    if (sets.length === 0) {
+      appController.showNotice('최소 1개 세트에 2인 페어를 선택하세요.', 'error');
+      return;
+    }
+    const ok = await run(`lineup:${series.id}`, () =>
+      appController.submitPostseasonLineup(series.id, {
+        teamId: lineupTarget.teamId,
+        sets,
+        ...(series.hasAceMatch ? { acePlayerIds: acePicks } : {}),
+      }),
+    );
+    if (ok) setLineupTarget(null);
+  };
+
+  const openSetTarget = (series: PostseasonSeriesView, set: PostseasonSeriesView['sets'][number]) => {
+    const late: 'none' | '5' | '15' =
+      set.lateMinutes !== null && set.lateMinutes >= 15
+        ? '15'
+        : set.lateMinutes !== null && set.lateMinutes >= 5
+          ? '5'
+          : 'none';
+    setSetTarget({
+      seriesId: series.id,
+      setNumber: set.setNumber,
+      isAceMatch: set.isAceMatch,
+      teamAId: series.teamAId,
+      teamBId: series.teamBId,
+      teamAName: series.teamAName,
+      teamBName: series.teamBName,
+      scoreA: set.scoreA !== null ? String(set.scoreA) : '',
+      scoreB: set.scoreB !== null ? String(set.scoreB) : '',
+      late,
+      lateTeamId: set.lateTeamId ?? series.teamAId,
+      adjustmentA: set.adjustmentA,
+      adjustmentB: set.adjustmentB,
+      note: set.note,
+    });
+  };
+
+  const submitSetResult = async () => {
+    if (!setTarget) return;
+    const scoreA = Number(setTarget.scoreA);
+    const scoreB = Number(setTarget.scoreB);
+    if (
+      setTarget.scoreA.trim() === '' ||
+      setTarget.scoreB.trim() === '' ||
+      !Number.isInteger(scoreA) ||
+      !Number.isInteger(scoreB) ||
+      scoreA < 0 ||
+      scoreB < 0
+    ) {
+      appController.showNotice('두 조 점수를 0 이상의 정수로 입력하세요.', 'error');
+      return;
+    }
+    const lateMinutes = setTarget.late === 'none' ? null : Number(setTarget.late);
+    const ok = await run(`set:${setTarget.seriesId}:${setTarget.setNumber}`, () =>
+      appController.recordPostseasonSetResult(setTarget.seriesId, setTarget.setNumber, {
+        scoreA,
+        scoreB,
+        adjustmentA: setTarget.adjustmentA,
+        adjustmentB: setTarget.adjustmentB,
+        ...(lateMinutes !== null && lateMinutes > 0
+          ? { lateMinutes, lateTeamId: setTarget.lateTeamId ?? setTarget.teamAId }
+          : {}),
+        ...(setTarget.note.trim().length > 0 ? { note: setTarget.note.trim() } : {}),
+      }),
+    );
+    if (ok) setSetTarget(null);
+  };
+
+  const openModifiers = () => {
+    const modifiers: PostseasonModifiers | null = postseason.modifiers;
+    const drafts: Record<string, ModifierTeamDraft> = {};
+    for (const team of modifiers?.teams ?? []) {
+      drafts[team.teamId] = {
+        benefitSetNumbers: team.benefitSetNumbers.join(', '),
+        benefitPoints: String(team.benefitPoints),
+        penaltySetNumbers: team.penaltySetNumbers.join(', '),
+        penaltyPoints: String(team.penaltyPoints),
+        allGamesPenalty: String(team.allGamesPenalty),
+        bannedCombosMemo: team.bannedCombosMemo,
+        note: team.note,
+      };
+    }
+    setModDrafts(drafts);
+    setModNotes((modifiers?.notes ?? []).join('\n'));
+    setModOpen(true);
+  };
+
+  const submitModifiers = async () => {
+    const series = postseason.series[0];
+    if (!series) return;
+    const teams = (postseason.modifiers?.teams ?? []).map((team) => {
+      const draft = modDrafts[team.teamId];
+      return {
+        teamId: team.teamId,
+        benefitSetNumbers: parseSetNumberList(draft?.benefitSetNumbers ?? ''),
+        benefitPoints: Number(draft?.benefitPoints ?? '0') || 0,
+        penaltySetNumbers: parseSetNumberList(draft?.penaltySetNumbers ?? ''),
+        penaltyPoints: Number(draft?.penaltyPoints ?? '0') || 0,
+        allGamesPenalty: Number(draft?.allGamesPenalty ?? '0') || 0,
+        bannedCombosMemo: draft?.bannedCombosMemo ?? '',
+        note: draft?.note ?? '',
+      };
+    });
+    const notes = modNotes
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    const ok = await run('postseason:modifiers', () =>
+      appController.applyPostseasonModifiers(series.id, { teams, notes, applied: true }),
+    );
+    if (ok) setModOpen(false);
+  };
+
+  const lineupSeries = lineupTarget ? (postseason.series.find((entry) => entry.id === lineupTarget.seriesId) ?? null) : null;
+  const lineupTeam = lineupTarget ? (league.teams.find((team) => team.id === lineupTarget.teamId) ?? null) : null;
+
+  return (
+    <>
+      <View style={styles.card}>
+        <View style={styles.sectionHeadInline}>
+          <Text style={styles.sectionTitle}>🔥 포스트시즌</Text>
+          {postseason.started ? (
+            <View style={styles.postSeasonBadge}>
+              <Text style={styles.postSeasonBadgeText}>{postseason.status === 'COMPLETED' ? '종료' : '진행 중'}</Text>
+            </View>
+          ) : null}
+        </View>
+
+        {postseason.voiceChatRequired ? (
+          <View style={styles.voiceNotice}>
+            <Text style={styles.voiceNoticeText}>🎙️ {postseason.voiceChatNotice}</Text>
+          </View>
+        ) : null}
+
+        {!postseason.started ? (
+          <>
+            <View style={styles.postseasonBox}>
+              <Text style={styles.settingLabel}>포스트시즌 자동 포맷 · 참가 {league.participants.length}명</Text>
+              <Text style={styles.postseasonLabel}>{postseason.formatLabel}</Text>
+              <Text style={styles.finePrint}>{postseason.format.description}</Text>
+            </View>
+            <Text style={styles.finePrint}>
+              최소 출전 {postseason.minGamesForPostseason}판 자격 · 에결 {postseason.hasAceMatch ? '있음' : '없음'} · 시리즈 내 동일
+              멤버 중복 출전 {postseason.allowDuplicateSetPlayers ? '허용(경고)' : '차단'}
+            </Text>
+            <Text style={styles.settingLabel}>
+              최소 출전 자격 현황 ({postseason.eligibility.filter((row) => row.eligible).length}/{postseason.eligibility.length}명
+              충족 · 기준 {postseason.minGamesForPostseason}판)
+            </Text>
+            <View style={styles.chipRow}>
+              {postseason.eligibility.map((row) => (
+                <View key={row.userId} style={[styles.slotBox, !row.eligible && { borderColor: colors.warning }]}>
+                  <Text style={[styles.slotText, !row.eligible && { color: colors.warning }]}>
+                    {row.eligible ? '✅' : '⚠️'} {row.nickname} ({row.gamesPlayed}판)
+                  </Text>
+                </View>
+              ))}
+            </View>
+            {postseason.canStart ? (
+              <Button
+                label={busy === 'postseason:start' ? '시작 중…' : '🔥 포스트시즌 시작'}
+                variant="gold"
+                loading={busy === 'postseason:start'}
+                onPress={openStart}
+              />
+            ) : (
+              <Text style={styles.finePrint}>
+                {league.status === 'COMPLETED'
+                  ? '클랜장/부클랜장이 포스트시즌을 시작합니다.'
+                  : '리그가 종료(COMPLETED)된 뒤 포스트시즌을 시작할 수 있습니다.'}
+              </Text>
+            )}
+          </>
+        ) : (
+          <>
+            {postseason.championTeamName ? (
+              <View style={styles.championBanner}>
+                <Text style={styles.championText}>🏆 포스트시즌 우승: {postseason.championTeamName}</Text>
+              </View>
+            ) : null}
+            <Text style={styles.finePrint}>
+              {postseason.formatLabel} · 최소 출전 {postseason.minGamesForPostseason}판 자격
+              {postseason.allowIneligiblePlayers ? ' (관리자 예외 허용)' : ''} · 동일 멤버 중복 출전{' '}
+              {postseason.allowDuplicateSetPlayers ? '허용(경고)' : '차단'}
+            </Text>
+
+            {postseason.series.map((series) => (
+              <View key={series.id} style={styles.seriesBox}>
+                <View style={styles.sectionHeadInline}>
+                  <Text style={styles.seriesTitle}>
+                    {series.title} · {series.stageLabel}
+                  </Text>
+                  <View style={styles.captainBadge}>
+                    <Text style={styles.captainBadgeText}>
+                      {series.status === 'COMPLETED' ? '종료' : series.status === 'IN_PROGRESS' ? '진행 중' : '엔트리 대기'}
+                    </Text>
+                  </View>
+                </View>
+                <Text style={styles.seriesScore}>{series.scoreLabel}</Text>
+                <Text style={styles.seriesMeta}>
+                  {series.teamARank}위 {series.teamAName} vs {series.teamBRank}위 {series.teamBName} · 선승 {series.winsRequired}
+                  {series.hasAceMatch ? ` · 에결 있음 (정규 ${series.regularSets}세트 + 에결)` : ''}
+                </Text>
+                {series.winnerTeamName ? (
+                  <Text style={styles.matchWinner}>🏆 시리즈 우승: {series.winnerTeamName}</Text>
+                ) : series.acePending ? (
+                  <Text style={styles.warningText}>정규 세트 동점 — 에결({series.maxSets}세트)로 승부를 가립니다.</Text>
+                ) : null}
+                {series.aceWinnerName ? <Text style={styles.matchWinner}>에결 승리: {series.aceWinnerName}</Text> : null}
+
+                {series.sets.map((set) => {
+                  const aNames = set.teamAPlayers.length > 0 ? set.teamAPlayers.map((p) => p.nickname).join(' + ') : '엔트리 미제출';
+                  const bNames = set.teamBPlayers.length > 0 ? set.teamBPlayers.map((p) => p.nickname).join(' + ') : '엔트리 미제출';
+                  const adjustments: string[] = [];
+                  if (set.adjustmentA !== 0) adjustments.push(`${series.teamAName} 보정 ${set.adjustmentA > 0 ? '+' : ''}${set.adjustmentA}`);
+                  if (set.adjustmentB !== 0) adjustments.push(`${series.teamBName} 보정 ${set.adjustmentB > 0 ? '+' : ''}${set.adjustmentB}`);
+                  if (set.modifierAdjustmentA !== 0)
+                    adjustments.push(`${series.teamAName} 베네핏/패널티 ${set.modifierAdjustmentA > 0 ? '+' : ''}${set.modifierAdjustmentA}`);
+                  if (set.modifierAdjustmentB !== 0)
+                    adjustments.push(`${series.teamBName} 베네핏/패널티 ${set.modifierAdjustmentB > 0 ? '+' : ''}${set.modifierAdjustmentB}`);
+                  if (set.lateMinutes !== null && set.lateMinutes > 0) {
+                    adjustments.push(
+                      set.lateForfeit
+                        ? `${set.lateTeamName ?? '지각 조'} ${set.lateMinutes}분 지각 — 탈주패`
+                        : `${set.lateTeamName ?? '지각 조'} ${set.lateMinutes}분 지각 ${set.lateAdjustment}점`,
+                    );
+                  }
+                  const hasAdjust =
+                    set.adjustmentA !== 0 ||
+                    set.adjustmentB !== 0 ||
+                    set.modifierAdjustmentA !== 0 ||
+                    set.modifierAdjustmentB !== 0 ||
+                    set.lateAdjustment !== 0;
+                  return (
+                    <View key={set.setNumber} style={styles.setRow}>
+                      <View style={styles.flex}>
+                        <Text style={styles.setTitle}>
+                          {set.label}
+                          {set.isAceMatch ? ' (에이스 결정전)' : ''}
+                        </Text>
+                        <Text style={styles.setBreakdown}>
+                          {series.teamAName}: {aNames} · {series.teamBName}: {bNames}
+                        </Text>
+                        {set.status === 'completed' ? (
+                          <>
+                            <Text style={styles.setScore}>
+                              {set.effectiveScoreA} : {set.effectiveScoreB}
+                              {set.scoreA !== null && set.scoreB !== null && hasAdjust ? ` (원점수 ${set.scoreA} : ${set.scoreB})` : ''}
+                            </Text>
+                            <Text style={styles.setBreakdown}>
+                              {set.winnerTeamName ? `${set.winnerTeamName} 승` : '무승부'}
+                              {adjustments.length > 0 ? ` · ${adjustments.join(' · ')}` : ''}
+                            </Text>
+                          </>
+                        ) : (
+                          <Text style={styles.setBreakdown}>결과 미입력</Text>
+                        )}
+                      </View>
+                      {canManage && series.status !== 'COMPLETED' && !(set.isAceMatch && !series.acePending) ? (
+                        <Button
+                          label={
+                            busy === `set:${series.id}:${set.setNumber}`
+                              ? '저장 중…'
+                              : set.status === 'completed'
+                                ? '수정'
+                                : '결과 입력'
+                          }
+                          variant={set.status === 'completed' ? 'secondary' : 'primary'}
+                          small
+                          disabled={busy !== null}
+                          onPress={() => openSetTarget(series, set)}
+                        />
+                      ) : null}
+                    </View>
+                  );
+                })}
+
+                {series.lineups.map((lineup) => (
+                  <View key={lineup.teamId} style={styles.lineupBox}>
+                    <View style={styles.sectionHeadInline}>
+                      <Text style={styles.lineupTitle}>
+                        {lineup.teamName}
+                        {lineup.teamId === myTeamId ? ' (내 조)' : ''} · {lineup.submitted ? '엔트리 제출됨' : '엔트리 미제출'}
+                      </Text>
+                      {lineup.canSubmit ? (
+                        <Button
+                          label={lineup.submitted ? '엔트리 수정' : '엔트리 선별'}
+                          variant="secondary"
+                          small
+                          disabled={busy !== null}
+                          onPress={() => openLineup(series, lineup.teamId)}
+                        />
+                      ) : null}
+                    </View>
+                    {lineup.submitted ? (
+                      <>
+                        {lineup.sets.map((set) => (
+                          <Text key={set.setNumber} style={[styles.setBreakdown, !set.eligible && { color: colors.warning }]}>
+                            세트 {set.setNumber}: {set.playerNames.join(' + ')}
+                            {set.ineligibleNames.length > 0 ? ` ⚠️ 미달 ${set.ineligibleNames.join(', ')}` : ''}
+                          </Text>
+                        ))}
+                        {series.hasAceMatch ? (
+                          <Text style={styles.setBreakdown}>
+                            에결 멤버: {lineup.acePlayerNames.length > 0 ? lineup.acePlayerNames.join(' + ') : '미지정'}
+                          </Text>
+                        ) : null}
+                        <Text style={styles.finePrint}>
+                          제출: {lineup.submittedByName ?? '조장'}
+                          {lineup.proxy ? ' (관리자 대리)' : ''} · {lineup.updatedAt?.slice(0, 16).replace('T', ' ') ?? '-'}
+                        </Text>
+                      </>
+                    ) : (
+                      <Text style={styles.finePrint}>
+                        조장이 세트별 2인 페어{series.hasAceMatch ? '와 에결 멤버' : ''}를 선별해 제출합니다.
+                      </Text>
+                    )}
+                    {lineup.warnings.map((warning, index) => (
+                      <Text key={`${lineup.teamId}-warn-${index}`} style={styles.warningText}>
+                        ⚠️ {warning}
+                      </Text>
+                    ))}
+                  </View>
+                ))}
+              </View>
+            ))}
+          </>
+        )}
+      </View>
+
+      {postseason.started ? (
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>🎯 최소 출전 자격 현황 (기준 {postseason.minGamesForPostseason}판)</Text>
+          <Text style={styles.finePrint}>
+            정규 리그 출전 판수로 포스트시즌 자격을 자동 판정합니다.
+            {postseason.allowIneligiblePlayers ? ' 관리자 예외 허용이 켜져 있어 미달 선수도 엔트리에 넣을 수 있습니다.' : ''}
+          </Text>
+          {postseason.eligibility.map((row) => (
+            <View key={row.userId} style={styles.listRow}>
+              <View style={styles.flex}>
+                <Text style={styles.listName} numberOfLines={1}>
+                  {row.nickname} · {row.teamName ?? '—'}
+                </Text>
+                <Text style={styles.listMeta}>
+                  정규 {row.gamesPlayed}판 / 최소 {row.minGames}판
+                </Text>
+              </View>
+              <View style={[styles.captainBadge, !row.eligible && { borderColor: colors.warning }]}>
+                <Text style={[styles.captainBadgeText, !row.eligible && { color: colors.warning }]}>{row.label}</Text>
+              </View>
+            </View>
+          ))}
+        </View>
+      ) : null}
+
+      {postseason.started && postseason.modifiers ? (
+        <View style={styles.card}>
+          <View style={styles.sectionHeadInline}>
+            <Text style={styles.sectionTitle}>🎁 순위별 베네핏/패널티</Text>
+            {canManage ? (
+              <Button
+                label={postseason.modifiers.applied ? '확인·수정' : '확인·적용'}
+                variant="secondary"
+                small
+                disabled={busy !== null}
+                onPress={openModifiers}
+              />
+            ) : null}
+          </View>
+          <Text style={styles.finePrint}>
+            {postseason.modifiers.applied
+              ? '적용됨 — 세트 결과에 베네핏/패널티가 자동 반영됩니다.'
+              : '자동 초안 — 클랜 관리자가 확인·수정 후 적용하면 세트 결과에 반영됩니다.'}
+          </Text>
+          {[...postseason.modifiers.teams]
+            .sort((a, b) => a.rank - b.rank)
+            .map((team) => (
+              <View key={team.teamId} style={styles.modRow}>
+                <Text style={styles.modRank}>
+                  {rankEmoji(team.rank)} {team.rank}등조
+                </Text>
+                <View style={styles.flex}>
+                  <Text style={styles.listName} numberOfLines={1}>
+                    {team.teamName}
+                  </Text>
+                  <Text style={styles.listMeta}>{modifierSummary(team)}</Text>
+                  {team.bannedCombosMemo ? <Text style={styles.warningText}>메모: {team.bannedCombosMemo}</Text> : null}
+                  {team.note ? <Text style={styles.finePrint}>{team.note}</Text> : null}
+                </View>
+              </View>
+            ))}
+          {postseason.modifiers.notes.map((note, index) => (
+            <Text key={`mod-note-${index}`} style={styles.finePrint}>
+              • {note}
+            </Text>
+          ))}
+        </View>
+      ) : null}
+
+      <ModalSheet
+        visible={startOpen}
+        title="포스트시즌 시작"
+        subtitle={`${postseason.formatLabel} · 참가 ${league.participants.length}명 자동 포맷`}
+        dismissable
+        onClose={() => setStartOpen(false)}
+        footer={
+          <>
+            <Button label="취소" variant="ghost" small onPress={() => setStartOpen(false)} />
+            <Button
+              label={busy === 'postseason:start' ? '시작 중…' : '포스트시즌 시작'}
+              variant="gold"
+              small
+              loading={busy === 'postseason:start'}
+              onPress={() => void submitStart()}
+            />
+          </>
+        }
+      >
+        <Text style={styles.finePrint}>{postseason.voiceChatNotice}</Text>
+        <Text style={styles.fieldLabel}>최소 출전 판수 자격 (기본 7판)</Text>
+        <TextInput
+          value={startMinGames}
+          onChangeText={(text) => setStartMinGames(text.replace(/[^0-9]/g, '').slice(0, 4))}
+          keyboardType="number-pad"
+          style={styles.input}
+          accessibilityLabel="포스트시즌 최소 출전 판수"
+        />
+        <Text style={styles.fieldLabel}>자격 미달 선수 — 관리자 예외</Text>
+        <View style={styles.chipRow}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ selected: !startAllowIneligible }}
+            onPress={() => setStartAllowIneligible(false)}
+            style={[styles.chip, !startAllowIneligible && styles.chipActive]}
+          >
+            <Text style={[styles.chipText, !startAllowIneligible && styles.chipTextActive]}>예외 불허 (미달 선수 차단)</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ selected: startAllowIneligible }}
+            onPress={() => setStartAllowIneligible(true)}
+            style={[styles.chip, startAllowIneligible && styles.chipActive]}
+          >
+            <Text style={[styles.chipText, startAllowIneligible && styles.chipTextActive]}>예외 허용</Text>
+          </Pressable>
+        </View>
+        <Text style={styles.fieldLabel}>시리즈 내 동일 멤버 중복 출전</Text>
+        <View style={styles.chipRow}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ selected: !startAllowDuplicate }}
+            onPress={() => setStartAllowDuplicate(false)}
+            style={[styles.chip, !startAllowDuplicate && styles.chipActive]}
+          >
+            <Text style={[styles.chipText, !startAllowDuplicate && styles.chipTextActive]}>차단 (기본)</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ selected: startAllowDuplicate }}
+            onPress={() => setStartAllowDuplicate(true)}
+            style={[styles.chip, startAllowDuplicate && styles.chipActive]}
+          >
+            <Text style={[styles.chipText, startAllowDuplicate && styles.chipTextActive]}>허용 (경고 표시)</Text>
+          </Pressable>
+        </View>
+        <Text style={styles.finePrint}>
+          정규 리그 순위로 대진을 만들고, 순위별 베네핏/패널티 초안(1등조 2개 조합 금지·랜덤 2게임 +100 / 3등조 랜덤 3게임 -100 / 4개
+          조 이상 꼴등조 전 경기 -100)을 자동 생성합니다.
+        </Text>
+      </ModalSheet>
+
+      <ModalSheet
+        visible={lineupTarget !== null && lineupSeries !== null && lineupTeam !== null}
+        title={lineupTeam ? `${lineupTeam.name} 조장 엔트리 선별` : '조장 엔트리 선별'}
+        subtitle={lineupSeries ? `${lineupSeries.title} · ${lineupSeries.formatLabel}` : undefined}
+        dismissable
+        onClose={() => setLineupTarget(null)}
+        footer={
+          <>
+            <Button label="취소" variant="ghost" small onPress={() => setLineupTarget(null)} />
+            <Button
+              label={busy?.startsWith('lineup:') ? '제출 중…' : '엔트리 제출'}
+              variant="gold"
+              small
+              loading={busy?.startsWith('lineup:') ?? false}
+              onPress={() => void submitLineup()}
+            />
+          </>
+        }
+      >
+        {lineupSeries && lineupTeam ? (
+          <>
+            <Text style={styles.finePrint}>
+              세트별로 같은 조 2인 페어를 탭해서 선택하세요. 자격 배지(✅ 충족 / ⚠️ 미달)는 정규 리그 최소{' '}
+              {postseason.minGamesForPostseason}판 기준입니다.
+              {postseason.allowDuplicateSetPlayers
+                ? ' 동일 멤버 중복 출전은 허용되지만 경고가 표시됩니다.'
+                : ' 동일 멤버는 시리즈 내 한 세트에만 출전할 수 있습니다.'}
+            </Text>
+            {Array.from({ length: lineupSeries.regularSets }, (_, index) => index + 1).map((setNumber) => {
+              const selected = lineupSets[setNumber] ?? [];
+              return (
+                <View key={setNumber} style={styles.lineupSetBlock}>
+                  <Text style={styles.settingLabel}>
+                    세트 {setNumber} · {selected.length}/2명
+                  </Text>
+                  <View style={styles.chipRow}>
+                    {lineupTeam.members.map((member) => {
+                      const active = selected.includes(member.userId);
+                      const row = eligibilityByUser.get(member.userId);
+                      const eligible = row?.eligible ?? true;
+                      return (
+                        <Pressable
+                          key={member.userId}
+                          accessibilityRole="button"
+                          accessibilityLabel={`세트 ${setNumber} ${member.nickname}`}
+                          accessibilityState={{ selected: active }}
+                          onPress={() => toggleLineupPlayer(setNumber, member.userId)}
+                          style={[styles.chip, active && styles.chipActive]}
+                        >
+                          <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                            {active ? '✓ ' : ''}
+                            {eligible ? '✅' : '⚠️'} {member.nickname}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                  <Text style={styles.finePrint}>
+                    선택:{' '}
+                    {selected.length === 0
+                      ? '미선택'
+                      : selected.map((id) => lineupTeam.members.find((m) => m.userId === id)?.nickname ?? id).join(' + ')}
+                  </Text>
+                </View>
+              );
+            })}
+            {lineupSeries.hasAceMatch ? (
+              <View style={styles.lineupSetBlock}>
+                <Text style={styles.settingLabel}>에결 멤버 (정규 세트 동점 시 최대 2명)</Text>
+                <View style={styles.chipRow}>
+                  {lineupTeam.members.map((member) => {
+                    const active = acePicks.includes(member.userId);
+                    const row = eligibilityByUser.get(member.userId);
+                    const eligible = row?.eligible ?? true;
+                    return (
+                      <Pressable
+                        key={member.userId}
+                        accessibilityRole="button"
+                        accessibilityLabel={`에결 ${member.nickname}`}
+                        accessibilityState={{ selected: active }}
+                        onPress={() => toggleAcePick(member.userId)}
+                        style={[styles.chip, active && styles.chipActive]}
+                      >
+                        <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                          {active ? '✓ ' : ''}
+                          {eligible ? '✅' : '⚠️'} {member.nickname}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </View>
+            ) : null}
+          </>
+        ) : null}
+      </ModalSheet>
+
+      <ModalSheet
+        visible={setTarget !== null}
+        title={setTarget ? `${setTarget.isAceMatch ? '에결' : `세트 ${setTarget.setNumber}`} 결과 입력` : '세트 결과 입력'}
+        subtitle={setTarget ? `${setTarget.teamAName} vs ${setTarget.teamBName}` : undefined}
+        dismissable
+        onClose={() => setSetTarget(null)}
+        footer={
+          <>
+            <Button label="취소" variant="ghost" small onPress={() => setSetTarget(null)} />
+            <Button
+              label={busy?.startsWith('set:') ? '저장 중…' : '저장'}
+              variant="primary"
+              small
+              loading={busy?.startsWith('set:') ?? false}
+              onPress={() => void submitSetResult()}
+            />
+          </>
+        }
+      >
+        {setTarget ? (
+          <>
+            <Text style={styles.fieldLabel}>{setTarget.teamAName} 점수</Text>
+            <TextInput
+              value={setTarget.scoreA}
+              onChangeText={(text) => setSetTarget((prev) => (prev ? { ...prev, scoreA: text.replace(/[^0-9]/g, '').slice(0, 6) } : prev))}
+              placeholder="예: 100"
+              placeholderTextColor={colors.textDim}
+              keyboardType="number-pad"
+              style={styles.input}
+              accessibilityLabel="포스트시즌 팀 A 점수"
+            />
+            <Text style={styles.fieldLabel}>{setTarget.teamBName} 점수</Text>
+            <TextInput
+              value={setTarget.scoreB}
+              onChangeText={(text) => setSetTarget((prev) => (prev ? { ...prev, scoreB: text.replace(/[^0-9]/g, '').slice(0, 6) } : prev))}
+              placeholder="예: 80"
+              placeholderTextColor={colors.textDim}
+              keyboardType="number-pad"
+              style={styles.input}
+              accessibilityLabel="포스트시즌 팀 B 점수"
+            />
+
+            <Text style={styles.fieldLabel}>지각 판정</Text>
+            <View style={styles.chipRow}>
+              {(
+                [
+                  ['none', '없음'],
+                  ['5', '5분 지각 -100점'],
+                  ['15', '15분 지각 탈주패'],
+                ] as const
+              ).map(([value, label]) => (
+                <Pressable
+                  key={value}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: setTarget.late === value }}
+                  onPress={() => setSetTarget((prev) => (prev ? { ...prev, late: value } : prev))}
+                  style={[styles.chip, setTarget.late === value && styles.chipActive]}
+                >
+                  <Text style={[styles.chipText, setTarget.late === value && styles.chipTextActive]}>{label}</Text>
+                </Pressable>
+              ))}
+            </View>
+            {setTarget.late !== 'none' ? (
+              <>
+                <Text style={styles.fieldLabel}>지각한 조</Text>
+                <View style={styles.chipRow}>
+                  {[
+                    { id: setTarget.teamAId, name: setTarget.teamAName },
+                    { id: setTarget.teamBId, name: setTarget.teamBName },
+                  ].map((team) => (
+                    <Pressable
+                      key={team.id}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: setTarget.lateTeamId === team.id }}
+                      onPress={() => setSetTarget((prev) => (prev ? { ...prev, lateTeamId: team.id } : prev))}
+                      style={[styles.chip, setTarget.lateTeamId === team.id && styles.chipActive]}
+                    >
+                      <Text style={[styles.chipText, setTarget.lateTeamId === team.id && styles.chipTextActive]}>{team.name}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </>
+            ) : null}
+
+            <Text style={styles.fieldLabel}>베네핏/패널티 보정 (±100점)</Text>
+            {[
+              { key: 'A' as const, name: setTarget.teamAName, value: setTarget.adjustmentA },
+              { key: 'B' as const, name: setTarget.teamBName, value: setTarget.adjustmentB },
+            ].map((team) => (
+              <View key={team.key} style={styles.modRow}>
+                <Text style={styles.updateTeamLabel} numberOfLines={1}>
+                  {team.name}
+                </Text>
+                <View style={styles.chipRow}>
+                  {[-100, 0, 100].map((value) => (
+                    <Pressable
+                      key={value}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: team.value === value }}
+                      onPress={() =>
+                        setSetTarget((prev) =>
+                          prev
+                            ? team.key === 'A'
+                              ? { ...prev, adjustmentA: value }
+                              : { ...prev, adjustmentB: value }
+                            : prev,
+                        )
+                      }
+                      style={[styles.chip, team.value === value && styles.chipActive]}
+                    >
+                      <Text style={[styles.chipText, team.value === value && styles.chipTextActive]}>
+                        {value > 0 ? `+${value}` : value}
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            ))}
+            <Text style={styles.finePrint}>
+              {postseason.modifiers?.applied
+                ? '적용된 순위별 베네핏/패널티는 자동으로 추가 반영됩니다. 위 보정은 관리자가 직접 추가하는 수동 보정입니다.'
+                : '점수 + 보정 합산으로 세트 승자를 정합니다. 지각 5분 이상은 -100점, 15분 이상은 탈주패 처리됩니다.'}
+            </Text>
+          </>
+        ) : null}
+      </ModalSheet>
+
+      <ModalSheet
+        visible={modOpen}
+        title="순위별 베네핏/패널티 확인·적용"
+        subtitle="1등조: 2개 조합 금지 + 랜덤 2게임 +100 · 3등조: 랜덤 3게임 -100 · 4개 조 이상 꼴등조: 전 경기 -100"
+        dismissable
+        onClose={() => setModOpen(false)}
+        footer={
+          <>
+            <Button label="취소" variant="ghost" small onPress={() => setModOpen(false)} />
+            <Button
+              label={busy === 'postseason:modifiers' ? '적용 중…' : '적용'}
+              variant="gold"
+              small
+              loading={busy === 'postseason:modifiers'}
+              onPress={() => void submitModifiers()}
+            />
+          </>
+        }
+      >
+        {(postseason.modifiers?.teams ?? [])
+          .slice()
+          .sort((a, b) => a.rank - b.rank)
+          .map((team) => {
+            const draft = modDrafts[team.teamId];
+            if (!draft) return null;
+            return (
+              <View key={team.teamId} style={styles.lineupBox}>
+                <Text style={styles.lineupTitle}>
+                  {rankEmoji(team.rank)} {team.rank}등조 · {team.teamName}
+                </Text>
+                <Text style={styles.fieldLabel}>베네핏 세트 번호 (+100점) — 쉼표로 구분 (예: 2, 5)</Text>
+                <TextInput
+                  value={draft.benefitSetNumbers}
+                  onChangeText={(text) => setModDrafts((prev) => ({ ...prev, [team.teamId]: { ...draft, benefitSetNumbers: text } }))}
+                  style={styles.input}
+                  accessibilityLabel={`${team.teamName} 베네핏 세트`}
+                />
+                <Text style={styles.fieldLabel}>베네핏 점수</Text>
+                <TextInput
+                  value={draft.benefitPoints}
+                  onChangeText={(text) =>
+                    setModDrafts((prev) => ({
+                      ...prev,
+                      [team.teamId]: { ...draft, benefitPoints: text.replace(/[^0-9-]/g, '').slice(0, 6) },
+                    }))
+                  }
+                  keyboardType="numbers-and-punctuation"
+                  style={styles.input}
+                  accessibilityLabel={`${team.teamName} 베네핏 점수`}
+                />
+                <Text style={styles.fieldLabel}>패널티 세트 번호 (-100점)</Text>
+                <TextInput
+                  value={draft.penaltySetNumbers}
+                  onChangeText={(text) => setModDrafts((prev) => ({ ...prev, [team.teamId]: { ...draft, penaltySetNumbers: text } }))}
+                  style={styles.input}
+                  accessibilityLabel={`${team.teamName} 패널티 세트`}
+                />
+                <Text style={styles.fieldLabel}>패널티 점수</Text>
+                <TextInput
+                  value={draft.penaltyPoints}
+                  onChangeText={(text) =>
+                    setModDrafts((prev) => ({
+                      ...prev,
+                      [team.teamId]: { ...draft, penaltyPoints: text.replace(/[^0-9-]/g, '').slice(0, 6) },
+                    }))
+                  }
+                  keyboardType="numbers-and-punctuation"
+                  style={styles.input}
+                  accessibilityLabel={`${team.teamName} 패널티 점수`}
+                />
+                <Text style={styles.fieldLabel}>모든 경기 패널티 (꼴등조 -100)</Text>
+                <TextInput
+                  value={draft.allGamesPenalty}
+                  onChangeText={(text) =>
+                    setModDrafts((prev) => ({
+                      ...prev,
+                      [team.teamId]: { ...draft, allGamesPenalty: text.replace(/[^0-9-]/g, '').slice(0, 6) },
+                    }))
+                  }
+                  keyboardType="numbers-and-punctuation"
+                  style={styles.input}
+                  accessibilityLabel={`${team.teamName} 전 경기 패널티`}
+                />
+                <Text style={styles.fieldLabel}>조합 금지 메모 (1등조)</Text>
+                <TextInput
+                  value={draft.bannedCombosMemo}
+                  onChangeText={(text) =>
+                    setModDrafts((prev) => ({ ...prev, [team.teamId]: { ...draft, bannedCombosMemo: text } }))
+                  }
+                  style={styles.input}
+                  accessibilityLabel={`${team.teamName} 조합 금지 메모`}
+                />
+              </View>
+            );
+          })}
+        <Text style={styles.fieldLabel}>공지 메모 (줄바꿈으로 구분)</Text>
+        <TextInput
+          value={modNotes}
+          onChangeText={setModNotes}
+          multiline
+          style={[styles.input, { minHeight: 80, textAlignVertical: 'top' }]}
+          accessibilityLabel="베네핏 패널티 공지 메모"
+        />
+      </ModalSheet>
+    </>
   );
 }
 
@@ -1668,6 +2665,134 @@ const styles = StyleSheet.create({
   disabledHint: {
     color: colors.textDim,
     fontSize: font.xxs,
+  },
+  postSeasonBadge: {
+    borderWidth: 1,
+    borderColor: colors.gold,
+    backgroundColor: colors.selfSurface,
+    borderRadius: radius.pill,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 2,
+  },
+  postSeasonBadgeText: {
+    color: colors.goldSoft,
+    fontSize: font.xxs,
+    fontWeight: '900',
+  },
+  voiceNotice: {
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.warning,
+    padding: spacing.sm,
+  },
+  voiceNoticeText: {
+    color: colors.warning,
+    fontSize: font.xxs,
+    lineHeight: 16,
+    fontWeight: '800',
+  },
+  seriesBox: {
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.goldDeep,
+    padding: spacing.sm,
+    gap: spacing.xs,
+  },
+  seriesTitle: {
+    color: colors.goldSoft,
+    fontSize: font.sm,
+    fontWeight: '900',
+    flex: 1,
+  },
+  seriesScore: {
+    color: colors.text,
+    fontSize: font.md,
+    fontWeight: '900',
+    fontVariant: ['tabular-nums'],
+  },
+  seriesMeta: {
+    color: colors.textMuted,
+    fontSize: font.xxs,
+    lineHeight: 16,
+  },
+  setRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    backgroundColor: colors.bgDeep,
+    borderRadius: radius.sm,
+    borderWidth: 1,
+    borderColor: colors.borderSoft,
+    padding: spacing.sm,
+  },
+  setTitle: {
+    color: colors.text,
+    fontSize: font.xs,
+    fontWeight: '900',
+  },
+  setScore: {
+    color: colors.goldSoft,
+    fontSize: font.sm,
+    fontWeight: '900',
+    fontVariant: ['tabular-nums'],
+  },
+  setBreakdown: {
+    color: colors.textDim,
+    fontSize: font.xxs,
+    lineHeight: 15,
+  },
+  lineupBox: {
+    backgroundColor: colors.bgDeep,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.borderSoft,
+    padding: spacing.sm,
+    gap: 2,
+  },
+  lineupTitle: {
+    color: colors.text,
+    fontSize: font.xs,
+    fontWeight: '900',
+    flex: 1,
+  },
+  lineupSetBlock: {
+    gap: spacing.xs,
+    marginTop: spacing.sm,
+  },
+  modRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: spacing.sm,
+    borderTopWidth: 1,
+    borderTopColor: colors.borderSoft,
+    paddingTop: spacing.sm,
+  },
+  modRank: {
+    width: 62,
+    color: colors.goldSoft,
+    fontSize: font.xs,
+    fontWeight: '900',
+  },
+  updateTeamLabel: {
+    width: 84,
+    color: colors.text,
+    fontSize: font.xxs,
+    fontWeight: '800',
+  },
+  slotBox: {
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.bgDeep,
+    borderRadius: radius.pill,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 4,
+  },
+  slotText: {
+    color: colors.textMuted,
+    fontSize: font.xxs,
+    fontWeight: '700',
   },
   fieldLabel: {
     color: colors.textMuted,
