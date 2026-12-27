@@ -1,0 +1,42 @@
+{
+  "name": "@trickfour/server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "트릭포 (TrickFour) 실시간 게임 서버 — WebSocket 방·매칭·랭크·AI 봇 대리 (2단계)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "sql",
+    "src"
+  ],
+  "scripts": {
+    "build": "npm run build --prefix ../../packages/game-engine && tsc -p tsconfig.build.json",
+    "start": "node dist/index.js",
+    "dev": "npm run build && node dist/index.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@trickfour/game-engine": "*",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/ws": "^8.18.1",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}

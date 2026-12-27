@@ -27,7 +27,7 @@ import {
   RANK_MAHJONG,
   PHOENIX_LEAD_RANK,
   sortHand,
-} from './cards';
+} from './cards.js';
 
 export type ComboType =
   | 'SINGLE'

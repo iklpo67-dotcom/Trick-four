@@ -6,8 +6,8 @@
  * - 공개 정보(낸 카드, 트릭 더미 점수, 콜 선언, 소원, 아웃 순서, 결과)만 포함한다.
  */
 
-import { type Card, cardsPoints, sortHand } from './cards';
-import { type Combo, canFulfillWish } from './combos';
+import { type Card, cardsPoints, sortHand } from './cards.js';
+import { type Combo, canFulfillWish } from './combos.js';
 import type {
   ExchangePick,
   GamePhase,
@@ -15,8 +15,8 @@ import type {
   ReceivedCard,
   RoundResult,
   TrickPlay,
-} from './game';
-import type { Seat, Team } from './seats';
+} from './game.js';
+import type { Seat, Team } from './seats.js';
 
 export type PlayerStatus =
   | 'GRAND_DECISION'

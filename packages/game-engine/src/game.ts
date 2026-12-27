@@ -14,7 +14,7 @@
  * 클라이언트에는 getPlayerView()로 필터링된 뷰만 전송한다.
  */
 
-import { type Card, createDeck, rankLabel, sortHand } from './cards';
+import { type Card, createDeck, rankLabel, sortHand } from './cards.js';
 import {
   type Combo,
   type ComboErrorCode,
@@ -22,10 +22,10 @@ import {
   canFulfillWish,
   comboContainsNaturalRank,
   evaluatePlay,
-} from './combos';
-import { type Rng, createSeededRng, shuffle } from './rng';
-import { type RoundScoreResult, DEFAULT_TARGET_SCORE, calculateRoundScore } from './scoring';
-import { type Seat, type Team, SEATS, isSeat, nextSeat, partnerOf, previousSeat, teamOf } from './seats';
+} from './combos.js';
+import { type Rng, createSeededRng, shuffle } from './rng.js';
+import { type RoundScoreResult, DEFAULT_TARGET_SCORE, calculateRoundScore } from './scoring.js';
+import { type Seat, type Team, SEATS, isSeat, nextSeat, partnerOf, previousSeat, teamOf } from './seats.js';
 
 export const RULESET_VERSION = 'trickfour-classic-v1';
 

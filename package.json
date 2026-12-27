@@ -1,16 +1,19 @@
 {
   "name": "trick-four",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "트릭포 (TrickFour) — 4-player 2v2 team trick-taking card game. Monorepo with a shared TypeScript game engine, a planned realtime server and an Expo mobile app.",
+  "description": "트릭포 (TrickFour) — 4-player 2v2 team trick-taking card game. Monorepo with a shared TypeScript game engine, a realtime WebSocket server and a planned Expo mobile app.",
   "license": "UNLICENSED",
   "workspaces": [
-    "packages/*"
+    "packages/*",
+    "apps/server"
   ],
   "scripts": {
-    "test": "npm run test --workspace @trickfour/game-engine",
-    "typecheck": "npm run typecheck --workspace @trickfour/game-engine",
-    "build": "npm run build --workspace @trickfour/game-engine"
+    "test": "npm run test --workspace @trickfour/game-engine && npm run test --workspace @trickfour/server",
+    "typecheck": "npm run typecheck --workspace @trickfour/game-engine && npm run typecheck --workspace @trickfour/server",
+    "build": "npm run build --workspace @trickfour/game-engine && npm run build --workspace @trickfour/server",
+    "dev:server": "npm run dev --workspace @trickfour/server",
+    "start:server": "npm run start --workspace @trickfour/server"
   },
   "engines": {
     "node": ">=20"

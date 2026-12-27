@@ -16,8 +16,8 @@
  *  - 스몰 콜: 첫 아웃이면 +100, 아니면 -100
  */
 
-import { type Card, cardsPoints } from './cards';
-import { type Seat, type Team, SEATS, teamOf, otherTeam } from './seats';
+import { type Card, cardsPoints } from './cards.js';
+import { type Seat, type Team, SEATS, teamOf, otherTeam } from './seats.js';
 
 export const CARD_POINT_TOTAL = 100;
 export const DOUBLE_VICTORY_POINTS = 200;

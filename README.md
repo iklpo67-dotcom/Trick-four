@@ -3,7 +3,7 @@
 > 4명이 2:2 팀을 이뤄 56장 덱으로 **1000점**을 먼저 달성하는 온라인 카드게임 — 지인·커뮤니티 무료 공개, 랜덤 매칭·랭크전 지원.
 
 **트릭포(TrickFour)** 는 Expo(React Native) 모바일 앱 + Node.js 실시간 서버 + Supabase 백엔드로 구성되는 프로젝트입니다.
-이 저장소는 **1단계(설계 문서 + 공유 TypeScript 게임 엔진 + 단위 테스트)** 산출물입니다.
+이 저장소는 **1단계(설계 문서 + 공유 TypeScript 게임 엔진 + 단위 테스트)** 와 **2단계(실시간 방·매칭·랭크 서버 + AI 봇 대리 + Supabase SQL 스키마)** 산출물을 포함합니다.
 
 | 항목 | 값 |
 |---|---|
@@ -18,8 +18,9 @@
 ## 한눈에 보기
 
 - **1단계 완료**: 아키텍처 설계서, 확정 룰셋, 공유 게임 엔진(56장 덱 · 족보 · 점수 · 4인 상태 머신 · 뷰 필터링 · 팀 Elo), 단위 테스트 99개.
-- **테스트 상태**: `npm test` — 6개 테스트 파일, **99개 테스트 전부 통과** (Vitest, Node 20+).
-- **다음 단계**: 2단계 실시간 서버(Colyseus + Supabase + Redis 매칭) → 3단계 Expo 모바일 UI → 스토어 출시.
+- **2단계 완료**: `@trickfour/server` 실시간 서버(`ws` WebSocket) — 친선 방(초대 코드)·4인 룸, 랜덤 매칭 큐(일반전/랭크전·Elo 허용 폭·AI 봇 충원), 서버 권위 판정·좌석별 `PlayerView` 동기화, 턴 타이머·재접속 유예·AI 봇 대리·탈주 페널티, 멱등 Elo 정산, `/health`, Supabase PostgreSQL 스키마·RLS·계정 삭제 함수([`apps/server/README.md`](apps/server/README.md)). 엔진에 합법 수 열거 `getLegalPlays` 와 휴리스틱 봇 `chooseBotAction` 추가.
+- **테스트 상태**: `npm test` — 엔진 117개 + 서버 50개 = **167개 테스트 전부 통과** (`npm run typecheck` · `npm run build` 포함).
+- **다음 단계**: 3단계 Expo 모바일 UI → 스토어 출시(4단계: 시즌·관전 등).
 
 ---
 
@@ -28,14 +29,14 @@
 ```
 .
 ├── README.md
-├── package.json                 # npm workspaces (packages/*)
+├── package.json                 # npm workspaces (packages/*, apps/server)
 ├── tsconfig.base.json
 ├── .gitignore
 ├── docs/
 │   ├── ARCHITECTURE.md          # 시스템 구조·상태 머신·치트 방지·매칭/랭크·출시 체크리스트
 │   └── RULES.md                 # 트릭포 룰셋 v1 (엔진 판정의 단일 기준)
 ├── packages/
-│   └── game-engine/             # @trickfour/game-engine — 1단계 구현 완료
+│   └── game-engine/             # @trickfour/game-engine — 1단계 + 2단계 보강(legal/bot)
 │       ├── src/
 │       │   ├── seats.ts         # 좌석·팀 규약 (0·2 vs 1·3)
 │       │   ├── cards.ts         # 56장 덱, 문양(해·달·별·구름), 카드 점수
@@ -43,12 +44,14 @@
 │       │   ├── scoring.ts       # 라운드 점수 정산 (꼴찌 이관·더블 승리·콜 보너스)
 │       │   ├── game.ts          # 4인 상태 머신 (순수 리듀서 + GameRuleError)
 │       │   ├── view.ts          # 플레이어별 뷰 필터링 (치트 방지)
+│       │   ├── legal.ts         # 2단계: 합법 수 열거 getLegalPlays
+│       │   ├── bot.ts           # 2단계: 휴리스틱 봇 chooseBotAction / chooseTimeoutAction
 │       │   ├── rating.ts        # 팀 Elo/MMR, 매칭 허용 폭
 │       │   ├── rng.ts           # 시드 RNG·셔플
 │       │   └── index.ts         # 공개 API
 │       └── test/                # Vitest 단위 테스트
 └── apps/
-    ├── server/README.md         # 2단계: 실시간 서버 스캐폴딩 계획
+    ├── server/                  # @trickfour/server — 2단계 구현 완료 (README·sql/.env.example 포함)
     └── mobile/README.md         # 3단계: Expo 앱 스캐폴딩 계획
 ```
 
@@ -60,15 +63,18 @@
 
 ```bash
 # 저장소 루트에서
-npm install          # 워크스페이스 의존성 설치 (엔진: typescript, vitest, @types/node)
+npm install          # 워크스페이스 의존성 설치 (엔진·서버)
 
-npm run typecheck    # tsc --noEmit (엔진 소스 + 테스트)
-npm test             # Vitest 전체 실행 (6 files / 99 tests)
-npm run build        # 엔진을 packages/game-engine/dist 로 컴파일
+npm run typecheck    # tsc --noEmit (game-engine + apps/server)
+npm test             # Vitest 전체 실행 (엔진 117 + 서버 50 = 167 tests)
+npm run build        # game-engine 빌드 → apps/server 빌드
+npm run dev:server   # 서버 빌드 후 기동 (기본 http://0.0.0.0:2567, /health)
 ```
 
 - 엔진만 실행하려면: `cd packages/game-engine && npx vitest run`
+- 서버만 실행/테스트: `npm run test --workspace @trickfour/server` · `npm run typecheck --workspace @trickfour/server` · `npm run build --workspace @trickfour/server`
 - 테스트 감시 모드: `npm run test:watch --workspace @trickfour/game-engine`
+- 서버 상세(프로토콜·환경변수·SQL·3단계 확인사항): [`apps/server/README.md`](apps/server/README.md)
 
 ---
 
@@ -157,7 +163,7 @@ const viewForSeat0 = getPlayerView(state, 0);
 | 단계 | 내용 | 상태 |
 |---|---|---|
 | **1단계** | 설계 문서 + 공유 게임 엔진 + 단위 테스트 + 공개 저장소 초기 커밋 | ✅ 완료 |
-| **2단계** | 실시간 매칭·랭크 서버 — Colyseus 룸, Supabase Auth/DB/RLS/Edge Functions, Redis 매칭 워커, 초대 코드 룸, 턴 타이머·재접속·AI 봇 대리·탈주 페널티, Elo 정산, 통합/부하 테스트 | ⏳ 예정 ([`apps/server/README.md`](apps/server/README.md)) |
+| **2단계** | 실시간 매칭·랭크 서버 — `ws` WebSocket 룸(친선 초대 코드·랜덤 매칭), Supabase Auth JWT 어댑터, 멱등 Elo 정산, 턴 타이머·재접속·AI 봇 대리·탈주 페널티, 매칭 큐(허용 폭·봇 충원), PostgreSQL 스키마·RLS·계정 삭제 SQL, 실소켓 통합 테스트 | ✅ 완료 ([`apps/server/README.md`](apps/server/README.md)) |
 | **3단계** | Expo 모바일 UI — 테이블/애니메이션, 로그인, 전적·리더보드, 프로필, 약관·개인정보처리방침·계정 삭제, EAS 빌드, 스토어 심사 제출 | ⏳ 예정 ([`apps/mobile/README.md`](apps/mobile/README.md)) |
 | **4단계** | 출시 후 운영 — 시즌 보상, 관전/리플레이, 친구·파티, 고급 봇, 다국어 | 🔜 |
 

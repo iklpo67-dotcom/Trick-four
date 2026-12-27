@@ -65,6 +65,10 @@ apps/mobile/ios/
 supabase/.temp/
 supabase/.branches/
 
+# Local server data (JSON match store)
+apps/server/data/
+data/
+
 # Misc cache
 .cache/
 .tmp/
