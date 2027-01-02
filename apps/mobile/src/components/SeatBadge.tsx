@@ -22,6 +22,11 @@ export interface SeatBadgeProps {
   /** 좌우 사이드처럼 좁은 영역용 */
   compact?: boolean;
   isDealer?: boolean;
+  /**
+   * card: 세로 카드형(기본, 넓은 화면) · bar: 한 줄 가로형 슬림 바(폰 화면의 팀원·내 프로필용).
+   * bar에서도 콜 선언은 굵은 강조 테두리 + 글로우 + 가로 콜 칩으로 선명하게 유지한다.
+   */
+  variant?: 'card' | 'bar';
 }
 
 const RELATION_LABEL: Record<SeatBadgeProps['relation'], string> = {
@@ -45,6 +50,7 @@ export function SeatBadge({
   finished = false,
   compact = false,
   isDealer = false,
+  variant = 'card',
 }: SeatBadgeProps) {
   const accent =
     relation === 'self' ? colors.self : relation === 'partner' ? colors.ally : colors.rival;
@@ -69,6 +75,62 @@ export function SeatBadge({
     ...(callVisual ? [`${callVisual.label} 선언`] : []),
     ...badges.map((b) => b.text),
   ];
+
+  if (variant === 'bar') {
+    return (
+      <View
+        accessible
+        accessibilityLabel={accessibilityBits.join(', ')}
+        style={[
+          styles.bar,
+          {
+            borderColor: isTurn ? colors.gold : accent,
+            backgroundColor: isTurn ? colors.surfaceHigh : surface,
+            borderWidth: isTurn ? 2 : 1,
+          },
+          // 콜 선언은 차례 표시보다 우선해 테두리·배경·글로우로 강하게 강조한다
+          callVisual && {
+            borderColor: callVisual.border,
+            backgroundColor: callVisual.surface,
+            borderWidth: 3,
+            shadowColor: callVisual.glow,
+            shadowOpacity: 0.9,
+            shadowRadius: 8,
+            shadowOffset: { width: 0, height: 0 },
+            elevation: 6,
+          },
+          callVisual && styles.barCalled,
+        ]}
+      >
+        <View style={[styles.relationPill, { backgroundColor: accent }]}>
+          <Text style={styles.relationText}>{RELATION_LABEL[relation]}</Text>
+        </View>
+        <Text style={styles.barNickname} numberOfLines={1}>
+          {nickname}
+        </Text>
+        {callVisual ? (
+          <View
+            style={[
+              styles.barCallChip,
+              { backgroundColor: callVisual.badgeBg, borderColor: callVisual.glow },
+            ]}
+          >
+            <Text style={[styles.barCallText, { color: callVisual.badgeText }]} numberOfLines={1}>
+              {callVisual.badge}
+            </Text>
+          </View>
+        ) : null}
+        <View style={styles.cardCountChip}>
+          <Text style={styles.cardCountText}>패 {handCount}</Text>
+        </View>
+        {badges.map((badge) => (
+          <View key={badge.text} style={[styles.badge, { backgroundColor: badge.bg }]}>
+            <Text style={[styles.badgeText, { color: badge.color }]}>{badge.text}</Text>
+          </View>
+        ))}
+      </View>
+    );
+  }
 
   return (
     <View
@@ -191,6 +253,37 @@ const styles = StyleSheet.create({
   callBannerTextCompact: {
     fontSize: 10,
     letterSpacing: -0.2,
+  },
+  bar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderRadius: radius.md,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 4,
+    minHeight: 30,
+    overflow: 'hidden',
+  },
+  barCalled: {
+    paddingHorizontal: spacing.xs + 2,
+  },
+  barNickname: {
+    color: colors.text,
+    fontSize: font.sm,
+    fontWeight: '800',
+    flexShrink: 1,
+  },
+  barCallChip: {
+    borderRadius: radius.pill,
+    borderWidth: 2,
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    flexShrink: 0,
+  },
+  barCallText: {
+    fontSize: font.xs,
+    fontWeight: '900',
+    letterSpacing: 0.1,
   },
   headRow: {
     flexDirection: 'row',

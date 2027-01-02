@@ -163,6 +163,32 @@ describe('HandFan · SeatBadge · TurnTimerBar · ScoreHeader 렌더 스모크',
     expect(small).not.toContain('스몰 콜');
   });
 
+  it('SeatBadge 한 줄 가로형(bar)은 이름·패 수·콜 칩을 한 줄에 유지하고 콜 강조(3px 테두리)를 지킨다', () => {
+    const bar = renderToStaticMarkup(
+      <SeatBadge seat={0} nickname="길현" relation="self" handCount={14} isTurn call="SMALL" isDealer variant="bar" />,
+    );
+    expect(bar).toContain('나');
+    expect(bar).toContain('길현');
+    expect(bar).toContain('패 14');
+    expect(bar).toContain('차례');
+    expect(bar).toContain('딜러');
+    expect(bar).toContain('★ 스몰티츄');
+    expect(bar).toContain('스몰티츄 선언');
+    expect(bar).toContain('border-top-width:3px');
+    expect(bar).toContain('background-color:rgba(10,53,80,1.00)');
+    expect(bar).toContain('border-top-color:rgba(56,189,248,1.00)');
+    // 카드형의 세로 액션(배지가 위/아래로 쌓이는 배너 블록)이 아니라 콜 칩이 inline으로 붙는다
+    expect(bar).not.toContain('border-top-width:3px;padding');
+
+    const plain = renderToStaticMarkup(
+      <SeatBadge seat={0} nickname="길현" relation="self" handCount={8} isTurn={false} variant="bar" />,
+    );
+    expect(plain).toContain('길현');
+    expect(plain).toContain('패 8');
+    expect(plain).not.toContain('스몰티츄');
+    expect(plain).not.toContain('라지티츄');
+  });
+
   it('TurnTimerBar는 라벨과 남은 시간을 렌더한다', () => {
     const html = renderToStaticMarkup(
       <TurnTimerBar deadlineEpochMs={Date.now() + 30_000} totalMs={30_000} label="내 턴 제한 시간" />,

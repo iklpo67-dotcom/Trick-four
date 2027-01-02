@@ -84,7 +84,8 @@ export function featuredCardWidth(cardCount: number, stageWidth: number, maxWidt
  */
 export function TrickArea({ view, names, bombDeadlineEpochMs = null }: TrickAreaProps) {
   const [now, setNow] = useState(() => Date.now());
-  const { width: screenWidth } = useWindowDimensions();
+  const { width: screenWidth, height: screenHeight } = useWindowDimensions();
+  const compact = (screenWidth > 0 && screenWidth < 500) || (screenHeight > 0 && screenHeight < 560);
   const [recentTrick, setRecentTrick] = useState<RecentTrick | null>(null);
   const previousViewRef = useRef<PlayerView | null>(null);
 
@@ -128,9 +129,10 @@ export function TrickArea({ view, names, bombDeadlineEpochMs = null }: TrickArea
   }, [view]);
 
   const safeScreenWidth = screenWidth > 0 ? screenWidth : 390;
-  // 좌우 좌석 배지(각 78px)와 여백을 뺀 중앙 트릭 영역의 대략적인 실제 폭
+  // 좌우 좌석 배지(각 84px)와 여백을 뺀 중앙 트릭 영역의 대략적인 실제 폭
   const stageWidth = Math.max(150, Math.min(560, safeScreenWidth - 190));
-  const featuredMaxWidth = safeScreenWidth < 500 ? 82 : 104;
+  // 폰 세로 화면에서는 세로 공간을 아껴 이전 플레이 기록까지 보이도록 최신 패 카드를 조금 줄인다
+  const featuredMaxWidth = compact ? (screenHeight > 0 && screenHeight < 820 ? 70 : 80) : 104;
 
   const bombRemainingMs = bombDeadlineEpochMs !== null ? bombDeadlineEpochMs - now : 0;
   const showBomb = bombRemainingMs > 0;
@@ -149,7 +151,7 @@ export function TrickArea({ view, names, bombDeadlineEpochMs = null }: TrickArea
   const recentWinnerTone = recentTrick && recentTrick.winnerSeat !== null ? toneFor(view, recentTrick.winnerSeat) : null;
 
   return (
-    <View style={styles.wrap}>
+    <View style={[styles.wrap, compact && styles.wrapCompact]}>
       <View style={styles.badgeRow}>
         {view.wish ? (
           <View style={[styles.badge, { borderColor: colors.gold, backgroundColor: colors.selfSurface }]}>
@@ -173,7 +175,13 @@ export function TrickArea({ view, names, bombDeadlineEpochMs = null }: TrickArea
       </View>
 
       {topPlay && topTone ? (
-        <View style={[styles.stage, { borderColor: topTone.accent, backgroundColor: topTone.surface }]}>
+        <View
+          style={[
+            styles.stage,
+            compact && styles.stageCompact,
+            { borderColor: topTone.accent, backgroundColor: topTone.surface },
+          ]}
+        >
           <View style={styles.stageHead}>
             <View style={[styles.relPill, { backgroundColor: topTone.accent }]}>
               <Text style={styles.relPillText}>{seatRelationLabel(view.you, topPlay.seat)}</Text>
@@ -246,7 +254,10 @@ export function TrickArea({ view, names, bombDeadlineEpochMs = null }: TrickArea
             {history.map((play, index) => {
               const tone = toneFor(view, play.seat);
               return (
-                <View key={`${play.seat}-${play.combo.cards[0]?.id ?? index}`} style={[styles.playRow, { borderColor: tone.accent }]}>
+                <View
+                  key={`${play.seat}-${play.combo.cards[0]?.id ?? index}`}
+                  style={[styles.playRow, compact && styles.playRowCompact, { borderColor: tone.accent }]}
+                >
                   <View style={styles.playHead}>
                     <Text style={[styles.playSeat, { color: tone.text }]} numberOfLines={1}>
                       {seatRelationLabel(view.you, play.seat)} {names[play.seat]}
@@ -258,7 +269,7 @@ export function TrickArea({ view, names, bombDeadlineEpochMs = null }: TrickArea
                   </View>
                   <View style={styles.cardsRow}>
                     {play.combo.cards.map((card) => (
-                      <PlayingCard key={card.id} card={card} width={30} />
+                      <PlayingCard key={card.id} card={card} width={compact ? 26 : 30} />
                     ))}
                   </View>
                 </View>
@@ -274,9 +285,15 @@ export function TrickArea({ view, names, bombDeadlineEpochMs = null }: TrickArea
 const styles = StyleSheet.create({
   wrap: {
     flex: 1,
+    minHeight: 0,
+    overflow: 'hidden',
     paddingHorizontal: spacing.xs,
     paddingVertical: spacing.xs,
     gap: spacing.xs,
+  },
+  wrapCompact: {
+    paddingVertical: 2,
+    gap: 3,
   },
   badgeRow: {
     flexDirection: 'row',
@@ -308,6 +325,11 @@ const styles = StyleSheet.create({
     shadowRadius: 6,
     shadowOffset: { width: 0, height: 2 },
     elevation: 4,
+  },
+  stageCompact: {
+    paddingHorizontal: 6,
+    paddingVertical: 5,
+    gap: 3,
   },
   stageHead: {
     flexDirection: 'row',
@@ -422,6 +444,7 @@ const styles = StyleSheet.create({
   },
   historyScroll: {
     flex: 1,
+    minHeight: 0,
   },
   plays: {
     alignItems: 'center',
@@ -445,6 +468,11 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(6, 19, 15, 0.45)',
     gap: spacing.sm,
     maxWidth: 520,
+  },
+  playRowCompact: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    gap: 6,
   },
   playHead: {
     alignItems: 'flex-start',

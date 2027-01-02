@@ -63,7 +63,10 @@ function connectionText(connection: AppState['connection']): string {
 export function TableScreen() {
   const state = useAppState();
   const insets = useSafeAreaInsets();
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
+  // 폰 세로 화면(예: 360~414 폭)에서는 좌석 배지를 한 줄 슬림 바로 바꾸고,
+  // 내 프로필 바를 tableFelt 바깥으로 내려 중앙 트릭 영역이 겹치지 않고 넉넉하게 보이도록 한다.
+  const compactLayout = (width > 0 && width < 520) || (height > 0 && height < 760);
 
   const { match, settings, playMode, connection, finalize, room } = state;
   const view = match?.view ?? null;
@@ -460,15 +463,21 @@ export function TableScreen() {
               <View
                 style={[
                   styles.smallCallBar,
+                  compactLayout && styles.smallCallBarCompact,
                   { borderColor: CALL_VISUAL.SMALL.border, backgroundColor: CALL_VISUAL.SMALL.surface },
                 ]}
               >
                 <View style={styles.flex}>
-                  <Text style={[styles.smallCallTitle, { color: CALL_VISUAL.SMALL.badgeBg }]}>
+                  <Text
+                    style={[styles.smallCallTitle, { color: CALL_VISUAL.SMALL.badgeBg }]}
+                    numberOfLines={compactLayout ? 2 : undefined}
+                  >
                     ★ 스몰티츄 — 첫 카드를 내기 전이면 지금 선언!
                   </Text>
-                  <Text style={styles.smallCallDesc}>
-                    참새가 나오기 전부터 내 차례가 아니어도 언제든 가능 · 첫 아웃이면 +100, 아니면 −100
+                  <Text style={styles.smallCallDesc} numberOfLines={compactLayout ? 1 : undefined}>
+                    {compactLayout
+                      ? '차례 아니어도 가능 · 첫 아웃 +100, 아니면 −100'
+                      : '참새가 나오기 전부터 내 차례가 아니어도 언제든 가능 · 첫 아웃이면 +100, 아니면 −100'}
                   </Text>
                 </View>
                 <Button
@@ -640,9 +649,9 @@ export function TableScreen() {
         </View>
       ) : null}
 
-      <View style={styles.tableFelt}>
-        <View style={styles.topSeat}>
-          <SeatBadge {...badgeProps(topSeat)} />
+      <View style={[styles.tableFelt, compactLayout && styles.tableFeltCompact]}>
+        <View style={[styles.topSeat, compactLayout && styles.topSeatCompact]}>
+          <SeatBadge {...badgeProps(topSeat)} variant={compactLayout ? 'bar' : 'card'} />
         </View>
         <View style={styles.middleRow}>
           <View style={styles.sideSeat}>
@@ -657,10 +666,18 @@ export function TableScreen() {
             <SeatBadge {...badgeProps(rightSeat)} compact />
           </View>
         </View>
-        <View style={styles.bottomSeat}>
-          <SeatBadge {...badgeProps(you)} />
-        </View>
+        {!compactLayout ? (
+          <View style={styles.bottomSeat}>
+            <SeatBadge {...badgeProps(you)} />
+          </View>
+        ) : null}
       </View>
+
+      {compactLayout ? (
+        <View style={styles.selfBar}>
+          <SeatBadge {...badgeProps(you)} variant="bar" />
+        </View>
+      ) : null}
 
       {state.timer ? (
         <TurnTimerBar
@@ -931,6 +948,10 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.borderSoft,
     paddingVertical: spacing.xs,
+    overflow: 'hidden',
+  },
+  tableFeltCompact: {
+    paddingVertical: 3,
   },
   callStrip: {
     flexDirection: 'row',
@@ -971,18 +992,29 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingTop: spacing.xs,
   },
+  topSeatCompact: {
+    alignItems: 'center',
+    paddingTop: 2,
+    paddingHorizontal: spacing.xs,
+  },
   middleRow: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'stretch',
+    minHeight: 0,
   },
   sideSeat: {
     justifyContent: 'center',
     paddingHorizontal: 2,
+    flexShrink: 0,
   },
   bottomSeat: {
     alignItems: 'center',
     paddingBottom: spacing.xs,
+  },
+  selfBar: {
+    paddingHorizontal: spacing.sm,
+    paddingTop: spacing.xs,
   },
   panel: {
     backgroundColor: colors.bgDeep,
@@ -1064,6 +1096,11 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     paddingHorizontal: spacing.sm,
     paddingVertical: spacing.xs + 2,
+  },
+  smallCallBarCompact: {
+    gap: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 4,
   },
   smallCallTitle: {
     fontSize: font.xs,

@@ -1,4 +1,4 @@
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 
 import type { PlayerView, Team } from '@trickfour/game-engine';
 
@@ -24,6 +24,9 @@ export function ScoreHeader({
   connectionLabel,
   connectionTone = 'muted',
 }: ScoreHeaderProps) {
+  const { width } = useWindowDimensions();
+  // 폰 폭에서는 점수판 높이를 줄여 중앙 플레이 영역을 확보한다
+  const compact = width > 0 && width < 520;
   const ourTeam = (view.you % 2) as Team;
   const ourScore = view.scores[ourTeam];
   const theirScore = view.scores[((ourTeam + 1) % 2) as Team];
@@ -31,7 +34,7 @@ export function ScoreHeader({
     connectionTone === 'ok' ? colors.accent : connectionTone === 'warn' ? colors.warning : colors.textDim;
 
   return (
-    <View style={styles.wrap}>
+    <View style={[styles.wrap, compact && styles.wrapCompact]}>
       <View style={styles.topRow}>
         <View style={styles.titleBox}>
           <Text style={styles.title} numberOfLines={1}>
@@ -45,9 +48,15 @@ export function ScoreHeader({
       </View>
 
       <View style={styles.scoreRow}>
-        <View style={[styles.scoreCell, { borderColor: colors.ally, backgroundColor: colors.allySurface }]}>
+        <View
+          style={[
+            styles.scoreCell,
+            compact && styles.scoreCellCompact,
+            { borderColor: colors.ally, backgroundColor: colors.allySurface },
+          ]}
+        >
           <Text style={[styles.teamLabel, { color: colors.ally }]}>우리 팀</Text>
-          <Text style={styles.scoreValue}>{ourScore}</Text>
+          <Text style={[styles.scoreValue, compact && styles.scoreValueCompact]}>{ourScore}</Text>
         </View>
         <View style={styles.vsBox}>
           <Text style={styles.vs}>VS</Text>
@@ -60,9 +69,15 @@ export function ScoreHeader({
             </View>
           ) : null}
         </View>
-        <View style={[styles.scoreCell, { borderColor: colors.rival, backgroundColor: colors.rivalSurface }]}>
+        <View
+          style={[
+            styles.scoreCell,
+            compact && styles.scoreCellCompact,
+            { borderColor: colors.rival, backgroundColor: colors.rivalSurface },
+          ]}
+        >
           <Text style={[styles.teamLabel, { color: colors.rival }]}>상대 팀</Text>
-          <Text style={styles.scoreValue}>{theirScore}</Text>
+          <Text style={[styles.scoreValue, compact && styles.scoreValueCompact]}>{theirScore}</Text>
         </View>
       </View>
     </View>
@@ -78,6 +93,11 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: colors.borderSoft,
     gap: spacing.xs + 2,
+  },
+  wrapCompact: {
+    paddingTop: 6,
+    paddingBottom: 3,
+    gap: 4,
   },
   topRow: {
     flexDirection: 'row',
@@ -111,6 +131,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.sm,
     alignItems: 'center',
   },
+  scoreCellCompact: {
+    paddingVertical: 3,
+  },
   teamLabel: {
     fontSize: font.xxs,
     fontWeight: '800',
@@ -121,6 +144,10 @@ const styles = StyleSheet.create({
     fontSize: font.xxl,
     fontWeight: '900',
     fontVariant: ['tabular-nums'],
+  },
+  scoreValueCompact: {
+    fontSize: 22,
+    lineHeight: 26,
   },
   vsBox: {
     width: 86,

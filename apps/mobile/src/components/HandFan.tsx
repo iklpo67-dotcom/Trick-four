@@ -84,13 +84,15 @@ export function HandFan({
     !disabled && view.phase === 'PLAY' && view.status === 'WAITING' && view.hand.length > 0;
   const canInteract = exchangeMode || playableIds.size > 0 || canPreSelect;
   const layout = computeHandLayout(view.hand.length, availableWidth);
+  // 폰 폭에서는 손패 위 여백을 줄여 테이블(트릭 영역)에 세로 공간을 더 준다
+  const compactHand = availableWidth !== undefined && availableWidth > 0 && availableWidth < 520;
   const rows: Card[][] = [];
   for (let i = 0; i < view.hand.length; i += layout.columns) {
     rows.push(view.hand.slice(i, i + layout.columns));
   }
 
   return (
-    <View style={styles.wrap}>
+    <View style={[styles.wrap, compactHand && styles.wrapCompact]}>
       {rows.map((row, rowIndex) => (
         <View key={`row-${rowIndex}`} style={styles.row}>
           {row.map((card) => {
@@ -131,6 +133,11 @@ const styles = StyleSheet.create({
     paddingTop: spacing.xl,
     paddingBottom: spacing.sm,
     gap: spacing.sm,
+  },
+  wrapCompact: {
+    paddingTop: spacing.sm,
+    paddingBottom: spacing.xs + 2,
+    gap: spacing.xs + 2,
   },
   row: {
     flexDirection: 'row',
