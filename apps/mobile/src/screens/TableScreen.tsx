@@ -72,11 +72,6 @@ export function TableScreen() {
   const [slots, setSlots] = useState<ExchangeSlots>(EMPTY_EXCHANGE_SLOTS);
   const [activeSlot, setActiveSlot] = useState<ExchangeSlot>('toPrevious');
   const [leaveOpen, setLeaveOpen] = useState(false);
-  // 이번 라운드에서 내가 누구에게 어떤 카드를 보냈는지 (교환 완료 후 결과 표시용)
-  const [exchangeResult, setExchangeResult] = useState<{
-    round: number;
-    sent: Record<ExchangeSlot, Card>;
-  } | null>(null);
   const [exchangeResultOpen, setExchangeResultOpen] = useState(false);
   const exchangeShownRoundRef = useRef<number | null>(null);
 
@@ -95,36 +90,24 @@ export function TableScreen() {
     }
   }, [view?.phase]);
 
-  // 교환 제출 직후(제출 버튼 또는 타임아웃 자동 제출 포함) 내가 보낸 카드를 확보해 둔다.
-  // 카드는 4명 모두 제출하기 전까지 손패에 남아 있으므로 이때 카드 정보를 읽을 수 있다.
+  // 4명 교환이 끝나 SMALL_CALL로 넘어가는 순간, 보낸/받은 카드 결과를 한 번 크게 띄운다.
+  // (보낸 카드는 엔진이 view.yourSent로, 받은 카드는 view.received로 알려 준다)
   const phase = view?.phase ?? null;
   const roundNumber = view?.roundNumber ?? null;
-  const yourExchangePick = view?.yourExchangePick ?? null;
-  useEffect(() => {
-    if (!view || phase !== 'EXCHANGE' || !yourExchangePick) return;
-    if (exchangeResult && exchangeResult.round === roundNumber) return;
-    const toPrevious = findHandCard(view, yourExchangePick.toPrevious);
-    const toPartner = findHandCard(view, yourExchangePick.toPartner);
-    const toNext = findHandCard(view, yourExchangePick.toNext);
-    if (toPrevious && toPartner && toNext) {
-      setExchangeResult({ round: view.roundNumber, sent: { toPrevious, toPartner, toNext } });
-    }
-  }, [view, phase, roundNumber, yourExchangePick, exchangeResult]);
-
-  // 4명 교환이 끝나 SMALL_CALL로 넘어가는 순간, 보낸/받은 카드 결과를 한 번 크게 띄운다.
   const receivedCount = view?.received.length ?? 0;
+  const sentCount = view?.yourSent.length ?? 0;
   useEffect(() => {
     if (
       phase === 'SMALL_CALL' &&
-      receivedCount > 0 &&
-      exchangeResult !== null &&
-      exchangeResult.round === roundNumber &&
+      receivedCount === 3 &&
+      sentCount === 3 &&
+      roundNumber !== null &&
       exchangeShownRoundRef.current !== roundNumber
     ) {
       exchangeShownRoundRef.current = roundNumber;
       setExchangeResultOpen(true);
     }
-  }, [phase, receivedCount, roundNumber, exchangeResult]);
+  }, [phase, receivedCount, sentCount, roundNumber]);
 
   // 내 차례/결정 차례가 되면 진동 피드백
   const status = view?.status;
@@ -222,16 +205,7 @@ export function TableScreen() {
   };
 
   const submitExchange = () => {
-    if (!isExchangeComplete(slots) || !view) return;
-    const toPrevious = findHandCard(view, slots.toPrevious as string);
-    const toPartner = findHandCard(view, slots.toPartner as string);
-    const toNext = findHandCard(view, slots.toNext as string);
-    if (toPrevious && toPartner && toNext) {
-      setExchangeResult({
-        round: view.roundNumber,
-        sent: { toPrevious, toPartner, toNext },
-      });
-    }
+    if (!isExchangeComplete(slots)) return;
     appController.sendAction({
       type: 'submitExchange',
       pick: { toNext: slots.toNext as string, toPartner: slots.toPartner as string, toPrevious: slots.toPrevious as string },
@@ -269,15 +243,15 @@ export function TableScreen() {
     .filter((seat) => seat % 2 !== you % 2)
     .map((seat) => ({ seat, nickname: names[seat]! }));
 
-  const exchangeResultMatchesRound = exchangeResult !== null && exchangeResult.round === view.roundNumber;
-  const sentEntries = exchangeResultMatchesRound && exchangeResult
-    ? [
-        { slot: 'toPrevious' as const, dir: '← 왼쪽', seat: leftSeat, card: exchangeResult.sent.toPrevious },
-        { slot: 'toPartner' as const, dir: '↑ 팀원', seat: topSeat, card: exchangeResult.sent.toPartner },
-        { slot: 'toNext' as const, dir: '→ 오른쪽', seat: rightSeat, card: exchangeResult.sent.toNext },
-      ]
-    : [];
+  const sentBySeat = new Map<Seat, Card>();
+  for (const item of view.yourSent) sentBySeat.set(item.to, item.card);
+  const sentEntries = [
+    { slot: 'toPrevious' as const, dir: '← 왼쪽', seat: leftSeat, card: sentBySeat.get(leftSeat) },
+    { slot: 'toPartner' as const, dir: '↑ 팀원', seat: topSeat, card: sentBySeat.get(topSeat) },
+    { slot: 'toNext' as const, dir: '→ 오른쪽', seat: rightSeat, card: sentBySeat.get(rightSeat) },
+  ].filter((entry): entry is { slot: 'toPrevious' | 'toPartner' | 'toNext'; dir: string; seat: Seat; card: Card } => entry.card !== undefined);
   const receivedEntries = view.received.map((item) => ({ seat: item.from, card: item.card }));
+  const exchangeSummaryReady = sentEntries.length === 3 && receivedEntries.length === 3;
 
   const roundResult = view.roundResult;
   const canAdvanceEarly = playMode === 'offline' || match.mode !== 'custom' || room?.hostSeat === you;
@@ -386,7 +360,7 @@ export function TableScreen() {
           <View style={styles.panelBox}>
             <Text style={styles.promptTitle}>스몰 콜 하시겠습니까?</Text>
             <Text style={styles.promptDesc}>첫 번째로 아웃하면 우리 팀 +100 · 실패하면 −100</Text>
-            {view.received.length > 0 && exchangeResult?.round === view.roundNumber ? (
+            {exchangeSummaryReady ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="교환한 카드 다시 보기"
@@ -511,7 +485,7 @@ export function TableScreen() {
               ) : null}
             </View>
 
-            {view.received.length > 0 && exchangeResult?.round === view.roundNumber ? (
+            {exchangeSummaryReady ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="교환한 카드 보기"
@@ -755,7 +729,7 @@ export function TableScreen() {
 
       {/* 카드 교환 결과 — 누구에게 어떤 카드를 주고 받았는지 */}
       <ModalSheet
-        visible={exchangeResultOpen && exchangeResultMatchesRound}
+        visible={exchangeResultOpen && exchangeSummaryReady}
         title="카드 교환 완료"
         subtitle="누구에게 어떤 카드를 주고 받았는지 확인하세요"
         footer={

@@ -16,7 +16,7 @@ import type {
   RoundResult,
   TrickPlay,
 } from './game.js';
-import type { Seat, Team } from './seats.js';
+import { SEATS, type Seat, type Team } from './seats.js';
 
 export type PlayerStatus =
   | 'GRAND_DECISION'
@@ -73,6 +73,8 @@ export interface PlayerView {
   yourExchangePick: ExchangePick | null;
   /** 내가 받은 카드 (본인 것만) */
   received: ReceivedCard[];
+  /** 내가 교환으로 보낸 카드 (본인 것만 — 교환 완료 후 누구에게 어떤 카드를 보냈는지 표시용) */
+  yourSent: { to: Seat; card: Card }[];
 
   smallCalls: [boolean, boolean, boolean, boolean];
   smallDecided: [boolean, boolean, boolean, boolean];
@@ -167,6 +169,12 @@ export function getPlayerView(state: GameState, viewer: Seat): PlayerView {
   };
 
   const yourPick = state.exchangePicks[viewer];
+  const yourSent: { to: Seat; card: Card }[] = [];
+  for (const seat of SEATS) {
+    for (const item of state.received[seat]) {
+      if (item.from === viewer) yourSent.push({ to: seat, card: item.card });
+    }
+  }
 
   return {
     rulesetVersion: state.rulesetVersion,
@@ -209,6 +217,7 @@ export function getPlayerView(state: GameState, viewer: Seat): PlayerView {
       ? { toNext: yourPick.toNext, toPartner: yourPick.toPartner, toPrevious: yourPick.toPrevious }
       : null,
     received: state.received[viewer].map((item) => ({ from: item.from, card: item.card })),
+    yourSent,
     smallCalls: [...state.smallCalls] as [boolean, boolean, boolean, boolean],
     smallDecided: [...state.smallDecided] as [boolean, boolean, boolean, boolean],
     trickNumber: state.trickNumber,
