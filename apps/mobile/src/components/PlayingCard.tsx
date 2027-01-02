@@ -4,13 +4,18 @@ import type { Card } from '@trickfour/game-engine';
 
 import { cardFace, colors, font, pointsLabel, radius } from '../theme';
 
-export type PlayingCardSize = 'xs' | 'sm' | 'md' | 'lg';
+export type PlayingCardSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl';
 
 export interface PlayingCardProps {
   card?: Card | null;
   /** 뒷면(비공개) 표시 */
   faceDown?: boolean;
   size?: PlayingCardSize;
+  /**
+   * 카드 너비(px)를 직접 지정. 손패처럼 화면 폭에 맞춰 7장을 딱 맞게 펼칠 때 사용한다.
+   * 지정하면 size 프리셋보다 우선하며, 높이·글자 크기·기호가 비율에 맞춰 함께 조정된다.
+   */
+  width?: number;
   selected?: boolean;
   /** 합법 수 하이라이트 */
   playable?: boolean;
@@ -23,29 +28,64 @@ export interface PlayingCardProps {
 interface CardMetrics {
   w: number;
   h: number;
+  /** 일반 카드 랭크 글자 크기 */
+  rank: number;
+  /** 카드 상단 문양 기호 크기 */
+  suit: number;
+  /** 특수패 중앙 아이콘 크기 */
+  specialIcon: number;
+  /** 특수패 상단 이름 크기 */
   corner: number;
-  cornerSuit: number;
-  symbol: number;
+  /** 특수패 하단 짧은 설명 (좁은 카드에서는 0) */
   note: number;
+  /** 점수 칩 글자 크기 (0이면 표시하지 않음) */
   point: number;
   pad: number;
+  borderRadius: number;
+  pointMargin: number;
 }
 
-const METRICS: Record<PlayingCardSize, CardMetrics> = {
-  xs: { w: 28, h: 40, corner: 9, cornerSuit: 8, symbol: 13, note: 0, point: 0, pad: 2 },
-  sm: { w: 38, h: 54, corner: 11, cornerSuit: 10, symbol: 18, note: 0, point: 0, pad: 3 },
-  md: { w: 50, h: 72, corner: 15, cornerSuit: 11, symbol: 24, note: 7, point: 8, pad: 4 },
-  lg: { w: 60, h: 86, corner: 17, cornerSuit: 12, symbol: 28, note: 8, point: 9, pad: 5 },
+/** 프리셋 너비 — 카드 비율은 가로:세로 ≈ 1 : 1.45 (티츄비 카드처럼 세로로 긴 비율) */
+const SIZE_WIDTH: Record<PlayingCardSize, number> = {
+  xs: 30,
+  sm: 40,
+  md: 52,
+  lg: 66,
+  xl: 82,
 };
+
+function metricsForWidth(rawWidth: number): CardMetrics {
+  const w = Math.round(rawWidth);
+  const h = Math.round(w * 1.45);
+  return {
+    w,
+    h,
+    rank: Math.max(13, Math.round(w * 0.44)),
+    suit: Math.max(10, Math.round(w * 0.30)),
+    specialIcon: Math.max(15, Math.round(w * 0.46)),
+    corner: Math.max(9, Math.round(w * 0.23)),
+    note: w >= 40 ? Math.max(7, Math.round(w * 0.155)) : 0,
+    point: w >= 36 ? Math.max(7, Math.round(w * 0.16)) : 0,
+    pad: Math.max(2, Math.round(w * 0.06)),
+    borderRadius: Math.max(6, Math.round(w * 0.13)),
+    pointMargin: Math.max(1, Math.round(w * 0.04)),
+  };
+}
 
 /**
  * PlayingCard — 해·달·별·구름 4문양 + 참새·개·봉황·용 특수패를
- * 색·기호·한국어 라벨로 이중/삼중 구분해 표현하는 자체 카드 컴포넌트.
+ * 밝고 깨끗한 카드 면 위에 문양 색·기호·굵은 숫자로 명확히 구분해 표현하는 자체 카드 컴포넌트.
+ *
+ * 레이아웃은 티츄비(tichu.be) 카드처럼 단순·평면적으로 구성했다:
+ * - 일반 카드: 상단 문양 기호 + 가운데 큰 랭크(문양별 선명한 색)
+ * - 특수패: 밝은 파스텔 면 + 상단 이름 + 큰 아이콘 + 짧은 설명
+ * - 점수 카드(5·10·K·용·봉황)는 우하단 점수 칩으로 강조
  */
 export function PlayingCard({
   card,
   faceDown = false,
   size = 'md',
+  width,
   selected = false,
   playable = false,
   dimmed = false,
@@ -53,7 +93,7 @@ export function PlayingCard({
   disabled = false,
   style,
 }: PlayingCardProps) {
-  const m = METRICS[size];
+  const m = metricsForWidth(width ?? SIZE_WIDTH[size]);
   const interactive = typeof onPress === 'function' && !disabled;
 
   if (faceDown || !card) {
@@ -65,7 +105,7 @@ export function PlayingCard({
           {
             width: m.w,
             height: m.h,
-            borderRadius: Math.max(4, m.w * 0.14),
+            borderRadius: m.borderRadius,
             backgroundColor: colors.cardBack,
             borderColor: colors.cardBackEdge,
             padding: m.pad,
@@ -73,8 +113,8 @@ export function PlayingCard({
           style,
         ]}
       >
-        <View style={[styles.backInner, { borderRadius: Math.max(3, m.w * 0.09) }]}>
-          <Text style={[styles.backSymbol, { fontSize: Math.max(9, m.symbol * 0.6) }]}>✦</Text>
+        <View style={[styles.backInner, { borderRadius: Math.max(3, m.borderRadius - 2) }]}>
+          <Text style={[styles.backSymbol, { fontSize: Math.max(10, m.suit * 0.8) }]}>✦</Text>
         </View>
       </View>
     );
@@ -89,16 +129,21 @@ export function PlayingCard({
       : face.isSpecial
         ? face.color
         : colors.cardFaceEdge;
-  const borderWidth = selected || playable ? 2.2 : 1;
+  const borderWidth = selected ? 3 : playable ? 2.4 : 1;
 
   const body = (
     <>
       {face.isSpecial ? (
         <>
-          <Text numberOfLines={1} style={[styles.specialCorner, { fontSize: m.corner - 2, color: face.color, maxWidth: m.w - m.pad * 2 }]}>
+          <Text
+            numberOfLines={1}
+            style={[styles.specialCorner, { fontSize: m.corner, color: face.color, maxWidth: m.w - m.pad * 2 }]}
+          >
             {face.corner}
           </Text>
-          <Text style={[styles.centerSymbol, { fontSize: m.symbol + 4 }]}>{face.symbol}</Text>
+          <Text style={[styles.centerSymbol, { fontSize: m.specialIcon, lineHeight: m.specialIcon * 1.15 }]}>
+            {face.symbol}
+          </Text>
           {m.note > 0 && face.note ? (
             <Text numberOfLines={1} style={[styles.note, { fontSize: m.note, color: face.color }]}>
               {face.note}
@@ -107,16 +152,31 @@ export function PlayingCard({
         </>
       ) : (
         <>
-          <View style={styles.cornerRow}>
-            <Text style={[styles.rank, { fontSize: m.corner, color: '#1C1B17' }]}>{face.corner}</Text>
-            <Text style={[styles.suitSmall, { fontSize: m.cornerSuit, color: face.color }]}>{face.symbol}</Text>
-          </View>
-          <Text style={[styles.centerSymbol, { fontSize: m.symbol, color: face.color }]}>{face.symbol}</Text>
-          <Text style={[styles.bottomRank, { fontSize: m.corner, color: face.color }]}>{face.corner}</Text>
+          <Text style={[styles.suitTop, { fontSize: m.suit, color: face.color, lineHeight: m.suit * 1.1 }]}>
+            {face.symbol}
+          </Text>
+          <Text
+            numberOfLines={1}
+            style={[styles.rank, { fontSize: m.rank, color: face.color, lineHeight: m.rank * 1.05 }]}
+          >
+            {face.corner}
+          </Text>
         </>
       )}
       {points && m.point > 0 ? (
-        <View style={[styles.pointChip, { backgroundColor: face.points > 0 ? colors.gold : colors.rival }]}>
+        <View
+          style={[
+            styles.pointChip,
+            {
+              bottom: m.pointMargin,
+              right: m.pointMargin,
+              minWidth: m.point + 9,
+              paddingHorizontal: Math.max(2, Math.round(m.point * 0.28)),
+              paddingVertical: 1,
+              backgroundColor: face.points > 0 ? colors.gold : colors.rival,
+            },
+          ]}
+        >
           <Text style={[styles.pointText, { fontSize: m.point }]}>{points}</Text>
         </View>
       ) : null}
@@ -128,12 +188,12 @@ export function PlayingCard({
     {
       width: m.w,
       height: m.h,
-      borderRadius: Math.max(4, m.w * 0.14),
+      borderRadius: m.borderRadius,
       backgroundColor: face.isSpecial ? face.tint : colors.cardFace,
       borderColor,
       borderWidth,
       padding: m.pad,
-      opacity: dimmed ? 0.34 : 1,
+      opacity: dimmed ? 0.66 : 1,
     },
     selected && styles.selected,
     style,
@@ -170,62 +230,41 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     shadowColor: '#000',
-    shadowOpacity: 0.22,
-    shadowRadius: 2,
-    shadowOffset: { width: 0, height: 1 },
-    elevation: 2,
+    shadowOpacity: 0.28,
+    shadowRadius: 2.5,
+    shadowOffset: { width: 0, height: 1.5 },
+    elevation: 3,
   },
   selected: {
-    transform: [{ translateY: -10 }],
-    shadowOpacity: 0.45,
-    shadowRadius: 6,
-    elevation: 8,
+    transform: [{ translateY: -14 }],
+    shadowOpacity: 0.5,
+    shadowRadius: 7,
+    elevation: 10,
+    zIndex: 30,
   },
-  cornerRow: {
-    position: 'absolute',
-    top: 2,
-    left: 4,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 1,
+  suitTop: {
+    fontWeight: '800',
+    textAlign: 'center',
   },
   rank: {
     fontWeight: '900',
-    lineHeight: undefined,
-  },
-  suitSmall: {
-    fontWeight: '700',
+    textAlign: 'center',
+    letterSpacing: -0.5,
   },
   centerSymbol: {
     fontWeight: '700',
     textAlign: 'center',
   },
-  bottomRank: {
-    position: 'absolute',
-    bottom: 1,
-    right: 4,
-    fontWeight: '800',
-    opacity: 0.85,
-  },
   specialCorner: {
-    position: 'absolute',
-    top: 2,
-    left: 3,
     fontWeight: '900',
+    textAlign: 'center',
   },
   note: {
-    position: 'absolute',
-    bottom: 2,
     fontWeight: '700',
     textAlign: 'center',
   },
   pointChip: {
     position: 'absolute',
-    top: -5,
-    right: -5,
-    minWidth: 18,
-    paddingHorizontal: 3,
-    paddingVertical: 1,
     borderRadius: radius.pill,
     alignItems: 'center',
     justifyContent: 'center',

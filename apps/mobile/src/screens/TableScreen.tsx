@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -15,8 +15,10 @@ import {
 
 import { Button } from '../components/Button';
 import { DragonGiftModal } from '../components/DragonGiftModal';
+import { ExchangeBoard } from '../components/ExchangeBoard';
 import { HandFan } from '../components/HandFan';
 import { ModalSheet } from '../components/ModalSheet';
+import { PlayingCard } from '../components/PlayingCard';
 import { ScoreHeader } from '../components/ScoreHeader';
 import { SeatBadge, type SeatBadgeProps } from '../components/SeatBadge';
 import { TrickArea } from '../components/TrickArea';
@@ -40,7 +42,7 @@ import {
   type ExchangeSlots,
 } from '../state/legal';
 import { useAppState } from '../state/useAppStore';
-import { cardFace, colors, comboLabel, font, radius, spacing } from '../theme';
+import { colors, comboLabel, font, radius, spacing } from '../theme';
 import { seatRelationLabel, teamRelation } from '../utils/format';
 
 function connectionText(connection: AppState['connection']): string {
@@ -70,6 +72,13 @@ export function TableScreen() {
   const [slots, setSlots] = useState<ExchangeSlots>(EMPTY_EXCHANGE_SLOTS);
   const [activeSlot, setActiveSlot] = useState<ExchangeSlot>('toPrevious');
   const [leaveOpen, setLeaveOpen] = useState(false);
+  // 이번 라운드에서 내가 누구에게 어떤 카드를 보냈는지 (교환 완료 후 결과 표시용)
+  const [exchangeResult, setExchangeResult] = useState<{
+    round: number;
+    sent: Record<ExchangeSlot, Card>;
+  } | null>(null);
+  const [exchangeResultOpen, setExchangeResultOpen] = useState(false);
+  const exchangeShownRoundRef = useRef<number | null>(null);
 
   // 새 상태 버전이 오면 카드 선택/소원 모달 초기화
   useEffect(() => {
@@ -85,6 +94,23 @@ export function TableScreen() {
       setActiveSlot('toPrevious');
     }
   }, [view?.phase]);
+
+  // 4명 교환이 끝나 SMALL_CALL로 넘어가는 순간, 보낸/받은 카드 결과를 한 번 크게 띄운다.
+  const receivedCount = view?.received.length ?? 0;
+  const phase = view?.phase ?? null;
+  const roundNumber = view?.roundNumber ?? null;
+  useEffect(() => {
+    if (
+      phase === 'SMALL_CALL' &&
+      receivedCount > 0 &&
+      exchangeResult !== null &&
+      exchangeResult.round === roundNumber &&
+      exchangeShownRoundRef.current !== roundNumber
+    ) {
+      exchangeShownRoundRef.current = roundNumber;
+      setExchangeResultOpen(true);
+    }
+  }, [phase, receivedCount, roundNumber, exchangeResult]);
 
   // 내 차례/결정 차례가 되면 진동 피드백
   const status = view?.status;
@@ -182,7 +208,16 @@ export function TableScreen() {
   };
 
   const submitExchange = () => {
-    if (!isExchangeComplete(slots)) return;
+    if (!isExchangeComplete(slots) || !view) return;
+    const toPrevious = findHandCard(view, slots.toPrevious as string);
+    const toPartner = findHandCard(view, slots.toPartner as string);
+    const toNext = findHandCard(view, slots.toNext as string);
+    if (toPrevious && toPartner && toNext) {
+      setExchangeResult({
+        round: view.roundNumber,
+        sent: { toPrevious, toPartner, toNext },
+      });
+    }
     appController.sendAction({
       type: 'submitExchange',
       pick: { toNext: slots.toNext as string, toPartner: slots.toPartner as string, toPrevious: slots.toPrevious as string },
@@ -216,17 +251,19 @@ export function TableScreen() {
     });
   };
 
-  const yourExchangeNames = view.yourExchangePick
-    ? [view.yourExchangePick.toPrevious, view.yourExchangePick.toPartner, view.yourExchangePick.toNext]
-        .map((id) => findHandCard(view, id))
-        .filter((card): card is Card => card !== null)
-        .map((card) => cardFace(card).name)
-        .join(' · ')
-    : '';
-
   const opponentSeats = ([0, 1, 2, 3] as Seat[])
     .filter((seat) => seat % 2 !== you % 2)
     .map((seat) => ({ seat, nickname: names[seat]! }));
+
+  const exchangeResultMatchesRound = exchangeResult !== null && exchangeResult.round === view.roundNumber;
+  const sentEntries = exchangeResultMatchesRound && exchangeResult
+    ? [
+        { slot: 'toPrevious' as const, dir: '← 왼쪽', seat: leftSeat, card: exchangeResult.sent.toPrevious },
+        { slot: 'toPartner' as const, dir: '↑ 팀원', seat: topSeat, card: exchangeResult.sent.toPartner },
+        { slot: 'toNext' as const, dir: '→ 오른쪽', seat: rightSeat, card: exchangeResult.sent.toNext },
+      ]
+    : [];
+  const receivedEntries = view.received.map((item) => ({ seat: item.from, card: item.card }));
 
   const roundResult = view.roundResult;
   const canAdvanceEarly = playMode === 'offline' || match.mode !== 'custom' || room?.hostSeat === you;
@@ -280,42 +317,33 @@ export function TableScreen() {
       }
 
       case 'EXCHANGE_PICK': {
-        const slotDefs: { key: ExchangeSlot; label: string }[] = [
-          { key: 'toPrevious', label: `← 왼쪽 ${names[leftSeat]}` },
-          { key: 'toPartner', label: `↑ 팀원 ${names[topSeat]}` },
-          { key: 'toNext', label: `→ 오른쪽 ${names[rightSeat]}` },
-        ];
+        const pickCards: Record<ExchangeSlot, Card | null> = {
+          toPrevious: slots.toPrevious ? findHandCard(view, slots.toPrevious) : null,
+          toPartner: slots.toPartner ? findHandCard(view, slots.toPartner) : null,
+          toNext: slots.toNext ? findHandCard(view, slots.toNext) : null,
+        };
+        const activeSeat = activeSlot === 'toPrevious' ? leftSeat : activeSlot === 'toPartner' ? topSeat : rightSeat;
+        const activeDir = activeSlot === 'toPrevious' ? '← 왼쪽' : activeSlot === 'toPartner' ? '↑ 팀원' : '→ 오른쪽';
+        const complete = isExchangeComplete(slots);
         return (
           <View style={styles.panelBox}>
-            <Text style={styles.promptTitle}>카드 3장 교환 — 슬롯을 고르고 손패 카드를 누르세요</Text>
-            <View style={styles.slotRow}>
-              {slotDefs.map((def) => {
-                const cardId = slots[def.key];
-                const card = cardId ? findHandCard(view, cardId) : null;
-                const active = activeSlot === def.key;
-                return (
-                  <Pressable
-                    key={def.key}
-                    accessibilityRole="button"
-                    accessibilityLabel={`${def.label} 슬롯${card ? `, ${cardFace(card).name}` : ', 비어 있음'}`}
-                    onPress={() => handleSlotPress(def.key)}
-                    style={[styles.slotChip, active && styles.slotChipActive, card !== null && styles.slotChipFilled]}
-                  >
-                    <Text style={styles.slotRole} numberOfLines={1}>
-                      {def.label}
-                    </Text>
-                    <Text style={[styles.slotValue, card === null && styles.slotValueEmpty]} numberOfLines={1}>
-                      {card ? cardFace(card).name : '비어 있음'}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-            <Text style={styles.hintText}>4명 모두 제출할 때까지 동시에 공개·이동합니다.</Text>
+            <Text style={styles.promptTitle}>카드 3장 교환 — 좌석 방향에 맞춰 1장씩</Text>
+            <ExchangeBoard
+              you={you}
+              names={names}
+              cards={pickCards}
+              activeSlot={activeSlot}
+              onSlotPress={handleSlotPress}
+            />
+            <Text style={[styles.exchangeHint, complete && { color: colors.goldSoft }]} numberOfLines={2}>
+              {complete
+                ? '3장 모두 골랐습니다 — 교환 제출을 누르세요'
+                : `지금 ${activeDir} ${names[activeSeat]}에게 줄 카드를 아래 손패에서 누르세요`}
+            </Text>
             <Button
-              label={isExchangeComplete(slots) ? '교환 제출' : `교환 제출 (${exchangeSelected.length}/3)`}
+              label={complete ? '교환 제출' : `교환 제출 (${exchangeSelected.length}/3)`}
               variant="gold"
-              disabled={!isExchangeComplete(slots)}
+              disabled={!complete}
               onPress={submitExchange}
             />
           </View>
@@ -324,10 +352,17 @@ export function TableScreen() {
 
       case 'EXCHANGE_WAITING': {
         const submitted = view.exchangeSubmitted.filter(Boolean).length;
+        const pick = view.yourExchangePick;
+        const waitingCards: Record<ExchangeSlot, Card | null> = {
+          toPrevious: pick ? findHandCard(view, pick.toPrevious) : null,
+          toPartner: pick ? findHandCard(view, pick.toPartner) : null,
+          toNext: pick ? findHandCard(view, pick.toNext) : null,
+        };
         return (
           <View style={styles.panelBox}>
-            <Text style={styles.waitTitle}>다른 플레이어의 교환을 기다리는 중… ({submitted}/4)</Text>
-            <Text style={styles.waitDesc}>제출한 카드: {yourExchangeNames || '—'}</Text>
+            <Text style={styles.waitTitle}>카드 교환 중… ({submitted}/4명 제출)</Text>
+            <ExchangeBoard you={you} names={names} cards={waitingCards} readOnly />
+            <Text style={styles.hintText}>4명 모두 제출하면 동시에 카드가 오갑니다. 받은 카드는 교환 직후 크게 보여 드려요.</Text>
           </View>
         );
       }
@@ -337,6 +372,16 @@ export function TableScreen() {
           <View style={styles.panelBox}>
             <Text style={styles.promptTitle}>스몰 콜 하시겠습니까?</Text>
             <Text style={styles.promptDesc}>첫 번째로 아웃하면 우리 팀 +100 · 실패하면 −100</Text>
+            {view.received.length > 0 && exchangeResult?.round === view.roundNumber ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="교환한 카드 다시 보기"
+                onPress={() => setExchangeResultOpen(true)}
+                style={styles.exchangeLink}
+              >
+                <Text style={styles.exchangeLinkText}>📨 보낸·받은 카드 다시 보기</Text>
+              </Pressable>
+            ) : null}
             <View style={styles.actionRow}>
               <Button
                 label="스몰 콜!"
@@ -451,6 +496,17 @@ export function TableScreen() {
                 />
               ) : null}
             </View>
+
+            {view.received.length > 0 && exchangeResult?.round === view.roundNumber ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="교환한 카드 보기"
+                onPress={() => setExchangeResultOpen(true)}
+                style={styles.exchangeLink}
+              >
+                <Text style={styles.exchangeLinkText}>📨 교환한 카드 보기 (보낸 3장 · 받은 3장)</Text>
+              </Pressable>
+            ) : null}
           </View>
         );
       }
@@ -538,6 +594,7 @@ export function TableScreen() {
           exchangeMode={exchangeMode}
           slotLabels={slotLabels}
           cardSize={width < 380 ? 'sm' : 'md'}
+          availableWidth={width}
           disabled={view.phase === 'ROUND_END' || view.phase === 'MATCH_END'}
         />
       </View>
@@ -682,6 +739,43 @@ export function TableScreen() {
         </View>
       </ModalSheet>
 
+      {/* 카드 교환 결과 — 누구에게 어떤 카드를 주고 받았는지 */}
+      <ModalSheet
+        visible={exchangeResultOpen && exchangeResultMatchesRound}
+        title="카드 교환 완료"
+        subtitle="누구에게 어떤 카드를 주고 받았는지 확인하세요"
+        footer={
+          <Button label="확인" variant="gold" style={styles.flex} onPress={() => setExchangeResultOpen(false)} />
+        }
+      >
+        <View style={styles.exchangeResultBox}>
+          <Text style={styles.exchangeResultHeading}>보낸 카드 {sentEntries.length}장</Text>
+          <View style={styles.exchangeResultRow}>
+            {sentEntries.map((entry) => (
+              <View key={entry.slot} style={styles.exchangeResultItem}>
+                <Text style={styles.exchangeResultDir}>{entry.dir}</Text>
+                <Text style={styles.exchangeResultName} numberOfLines={1}>
+                  {names[entry.seat]}
+                </Text>
+                <PlayingCard card={entry.card} width={46} />
+              </View>
+            ))}
+          </View>
+          <Text style={styles.exchangeResultHeading}>받은 카드 {receivedEntries.length}장</Text>
+          <View style={styles.exchangeResultRow}>
+            {receivedEntries.map((item) => (
+              <View key={`${item.seat}-${item.card.id}`} style={styles.exchangeResultItem}>
+                <Text style={styles.exchangeResultDir}>{seatRelationLabel(you, item.seat)}</Text>
+                <Text style={styles.exchangeResultName} numberOfLines={1}>
+                  {names[item.seat]}
+                </Text>
+                <PlayingCard card={item.card} width={46} />
+              </View>
+            ))}
+          </View>
+        </View>
+      </ModalSheet>
+
       {/* 나가기 확인 */}
       <ModalSheet
         visible={leaveOpen}
@@ -778,6 +872,60 @@ const styles = StyleSheet.create({
   },
   panelBox: {
     gap: spacing.xs,
+    width: '100%',
+    maxWidth: 520,
+    alignSelf: 'center',
+  },
+  exchangeHint: {
+    color: colors.text,
+    fontSize: font.xs,
+    fontWeight: '800',
+    textAlign: 'center',
+  },
+  exchangeLink: {
+    alignSelf: 'center',
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 2,
+    borderRadius: radius.pill,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface,
+  },
+  exchangeLinkText: {
+    color: colors.accentSoft,
+    fontSize: font.xxs,
+    fontWeight: '800',
+  },
+  exchangeResultBox: {
+    gap: spacing.sm,
+  },
+  exchangeResultHeading: {
+    color: colors.goldSoft,
+    fontSize: font.xs,
+    fontWeight: '900',
+    textAlign: 'center',
+  },
+  exchangeResultRow: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    flexWrap: 'wrap',
+    gap: spacing.sm,
+  },
+  exchangeResultItem: {
+    alignItems: 'center',
+    gap: 3,
+    minWidth: 72,
+  },
+  exchangeResultDir: {
+    color: colors.accentSoft,
+    fontSize: font.xxs,
+    fontWeight: '900',
+  },
+  exchangeResultName: {
+    color: colors.textMuted,
+    fontSize: font.xxs,
+    fontWeight: '700',
+    maxWidth: 84,
   },
   promptTitle: {
     color: colors.text,

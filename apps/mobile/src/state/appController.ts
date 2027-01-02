@@ -5,7 +5,7 @@
  * 순수 로직(리듀서·합법 수·오프라인 매치)은 별도 모듈로 분리되어 단위 테스트된다.
  */
 
-import type { Seat } from '@trickfour/game-engine';
+import type { PlayerView, Seat } from '@trickfour/game-engine';
 import { Platform, Vibration } from 'react-native';
 
 import {
@@ -109,7 +109,13 @@ interface StoredSession {
 }
 
 const BOT_NAMES: Record<number, string> = { 1: 'AI 달', 2: 'AI 별', 3: 'AI 구름' };
-const OFFLINE_BOT_DELAY_MS = 450;
+/**
+ * 오프라인 AI가 한 수를 두기 전 기다리는 시간.
+ * 사람이 방금 낸 패와 상대가 위에 낸 패를 눈으로 따라갈 수 있도록 넉넉히 둔다(약 1초).
+ */
+const OFFLINE_BOT_DELAY_MS = 1000;
+/** 트릭이 비워진 직후 마지막 승자/마지막 패 요약을 보여 주는 시간 — 다음 리드 전에 잠깐 쉰다 */
+const OFFLINE_TRICK_SUMMARY_HOLD_MS = 1200;
 
 function messageOf(error: unknown, fallback: string): string {
   if (error instanceof Error && error.message.length > 0) return error.message;
@@ -551,9 +557,17 @@ export class AppController {
     }
     this.offlineDeadline = null;
     this.offlineDecisionPhase = null;
+    const before = offline.view;
     this.syncOfflineState();
-    this.scheduleOfflineBots();
+    this.scheduleOfflineBots(this.trickClearedDelay(before, offline.view));
     return true;
+  }
+
+  /** 트릭이 방금 비워졌으면 마지막 트릭 요약을 볼 수 있도록 다음 AI 행동을 잠깐 늦춘다 */
+  private trickClearedDelay(before: PlayerView, after: PlayerView): number {
+    const wasPlaying = before.phase === 'PLAY' && before.trickPlays.length > 0;
+    const nowPlaying = after.phase === 'PLAY' && after.trickPlays.length === 0;
+    return wasPlaying && nowPlaying ? OFFLINE_TRICK_SUMMARY_HOLD_MS : 0;
   }
 
   private syncOfflineState(): void {
@@ -592,7 +606,7 @@ export class AppController {
     this.store.setState({ match, timer, finalize, bombWindow: null });
   }
 
-  private scheduleOfflineBots(): void {
+  private scheduleOfflineBots(extraDelayMs = 0): void {
     if (this.offlineBotTimer) {
       clearTimeout(this.offlineBotTimer);
       this.offlineBotTimer = null;
@@ -607,22 +621,29 @@ export class AppController {
       this.offlineBotTimer = null;
       const current = this.offline;
       if (!current) return;
-      if (current.stepBot()) this.syncOfflineState();
+      const before = current.view;
+      if (current.stepBot()) {
+        const after = current.view;
+        this.syncOfflineState();
+        this.scheduleOfflineBots(this.trickClearedDelay(before, after));
+        return;
+      }
       this.scheduleOfflineBots();
-    }, OFFLINE_BOT_DELAY_MS);
+    }, OFFLINE_BOT_DELAY_MS + extraDelayMs);
   }
 
   private tickOfflineTimeout(): void {
     const offline = this.offline;
     if (!offline || !offline.needsHumanAction() || this.offlineDeadline === null) return;
     if (Date.now() < this.offlineDeadline) return;
+    const before = offline.view;
     const result = offline.applyTimeout();
     if (!result || !result.ok) return;
     this.showNotice('시간 초과 — 자동으로 진행했습니다.', 'info');
     this.offlineDeadline = null;
     this.offlineDecisionPhase = null;
     this.syncOfflineState();
-    this.scheduleOfflineBots();
+    this.scheduleOfflineBots(this.trickClearedDelay(before, offline.view));
   }
 
   // -------------------------------------------------------------------------
