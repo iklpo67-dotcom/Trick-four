@@ -63,7 +63,40 @@ export const CALL_VISUAL: Readonly<Record<CallKind, CallVisual>> = {
   },
 };
 
+export interface CallFeltTheme {
+  /** 테이블 펠트 배경색 */
+  backgroundColor: string;
+  /** 테이블 펠트 테두리색 */
+  borderColor: string;
+}
+
+/**
+ * 활성 콜에 따라 바뀌는 테이블 펠트 색.
+ * - 라지티츄: 짙은 버건디/앰버 — 흰 카드가 선명하게 돋보이고 기본 다크 그린과 확연히 구분된다.
+ * - 스몰티츄: 짙은 네이비/스카이 — ★ 스몰티츄 시안 배지와 톤을 맞춘다.
+ */
+export const CALL_FELT: Readonly<Record<CallKind, CallFeltTheme>> = {
+  GRAND: { backgroundColor: '#2B1410', borderColor: '#D97706' },
+  SMALL: { backgroundColor: '#0D2538', borderColor: '#38BDF8' },
+};
+
 const SEAT_ORDER: readonly Seat[] = [0, 1, 2, 3];
+
+/**
+ * 현재 라운드의 활성 콜에 따른 테이블 펠트 테마.
+ * - 선언 없음: null (기본 펠트 색 유지)
+ * - 라지티츄가 1명 이상: 버건디/골드 (스몰티츄보다 우선)
+ * - 스몰티츄만 1명 이상: 네이비/스카이
+ */
+export function callFeltTheme(view: PlayerView | null | undefined): CallFeltTheme | null {
+  if (!view) return null;
+  let smallDeclared = false;
+  for (const seat of SEAT_ORDER) {
+    if (view.grandCalls[seat]) return CALL_FELT.GRAND;
+    if (view.smallCalls[seat]) smallDeclared = true;
+  }
+  return smallDeclared ? CALL_FELT.SMALL : null;
+}
 
 /** 좌석이 현재 라지티츄/스몰티츄를 선언했는지 (라지티츄 우선) */
 export function callOfSeat(view: PlayerView, seat: Seat): CallKind | null {

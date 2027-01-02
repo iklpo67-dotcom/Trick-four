@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View, useWindowDimensions, type ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
@@ -45,7 +45,7 @@ import {
 } from '../state/legal';
 import { useAppState } from '../state/useAppStore';
 import { cardFace, colors, comboLabel, font, radius, spacing } from '../theme';
-import { CALL_VISUAL, activeCalls, callOfSeat, callerDisplay } from '../utils/calls';
+import { CALL_VISUAL, activeCalls, callFeltTheme, callOfSeat, callerDisplay } from '../utils/calls';
 import { seatRelationLabel, teamRelation } from '../utils/format';
 
 function connectionText(connection: AppState['connection']): string {
@@ -54,6 +54,12 @@ function connectionText(connection: AppState['connection']): string {
   if (connection === 'reconnecting') return '재접속 중…';
   return '오프라인';
 }
+
+// 웹에서는 콜 선언 시 펠트 색이 부드럽게 전환되도록 CSS transition을 넣는다(네이티브는 미지원이라 생략).
+const webFeltTransition =
+  Platform.OS === 'web'
+    ? ({ transition: 'background-color 300ms ease, border-color 300ms ease' } as unknown as ViewStyle)
+    : undefined;
 
 /**
  * 게임 테이블 (핵심 화면)
@@ -283,6 +289,8 @@ export function TableScreen() {
   // 이번 라운드에 선언된 콜 현황 (라지티츄 / 스몰티츄) — 선언이 있으면 테이블 상단에 항상 굵게 표시
   const callEntries = activeCalls(view);
   const showCallStrip = callEntries.length > 0 && view.phase !== 'ROUND_END' && view.phase !== 'MATCH_END';
+  // 활성 콜이 있으면 테이블 펠트 배경·테두리 색을 바꿔 한눈에 보이게 한다 (선언이 없으면 기본 다크 그린)
+  const feltTheme = showCallStrip ? callFeltTheme(view) : null;
 
   const timerLabel = state.timer
     ? state.timer.phase === 'PLAY'
@@ -650,7 +658,19 @@ export function TableScreen() {
         </View>
       ) : null}
 
-      <View style={[styles.tableFelt, compactLayout && styles.tableFeltCompact]}>
+      <View
+        testID="table-felt"
+        style={[
+          styles.tableFelt,
+          compactLayout && styles.tableFeltCompact,
+          feltTheme && {
+            backgroundColor: feltTheme.backgroundColor,
+            borderColor: feltTheme.borderColor,
+            borderWidth: 1.5,
+          },
+          webFeltTransition,
+        ]}
+      >
         <View style={[styles.topSeat, compactLayout && styles.topSeatCompact]}>
           <SeatBadge {...badgeProps(topSeat)} variant={compactLayout ? 'bar' : 'card'} />
         </View>

@@ -16,7 +16,7 @@ vi.mock('expo-secure-store', () => ({
 }));
 
 import { OfflineMatch } from '../src/state/offlineMatch';
-import { CALL_VISUAL, activeCalls, callNoticeText, callOfSeat, callerDisplay, newlyDeclaredCalls } from '../src/utils/calls';
+import { CALL_FELT, CALL_VISUAL, activeCalls, callFeltTheme, callNoticeText, callOfSeat, callerDisplay, newlyDeclaredCalls } from '../src/utils/calls';
 
 function viewWithCalls(view: PlayerView, patch: Partial<Pick<PlayerView, 'grandCalls' | 'smallCalls'>>): PlayerView {
   return { ...view, ...patch } as PlayerView;
@@ -79,6 +79,51 @@ describe('calls 유틸', () => {
     expect(grand).toContain('🔥 라지티츄');
     expect(callerDisplay(0, 0, nameOf, relationOf)).toBe('나');
     expect(callerDisplay(1, 0, nameOf, relationOf)).toBe('AI 달(상대)');
+  });
+});
+
+describe('callFeltTheme — 콜 선언 시 테이블 배경색 테마', () => {
+  it('선언이 없으면 null을 돌려 기본 펠트 색을 유지한다', () => {
+    const match = new OfflineMatch({ seed: 5 });
+    const view = viewWithCalls(match.view, {
+      grandCalls: [false, false, false, false],
+      smallCalls: [false, false, false, false],
+    });
+    expect(callFeltTheme(view)).toBeNull();
+    expect(callFeltTheme(null)).toBeNull();
+    expect(callFeltTheme(undefined)).toBeNull();
+  });
+
+  it('스몰티츄만 선언되면 네이비/스카이 테마를 돌려준다', () => {
+    const match = new OfflineMatch({ seed: 5 });
+    const view = viewWithCalls(match.view, {
+      grandCalls: [false, false, false, false],
+      smallCalls: [false, true, false, false],
+    });
+    expect(callFeltTheme(view)).toEqual({ backgroundColor: '#0D2538', borderColor: '#38BDF8' });
+    expect(callFeltTheme(view)).toBe(CALL_FELT.SMALL);
+  });
+
+  it('라지티츄만 선언되면 버건디/골드 테마를 돌려준다', () => {
+    const match = new OfflineMatch({ seed: 5 });
+    const view = viewWithCalls(match.view, {
+      grandCalls: [false, false, false, true],
+      smallCalls: [false, false, false, false],
+    });
+    expect(callFeltTheme(view)).toEqual({ backgroundColor: '#2B1410', borderColor: '#D97706' });
+    expect(callFeltTheme(view)).toBe(CALL_FELT.GRAND);
+  });
+
+  it('스몰티츄와 라지티츄가 동시에 있으면 라지티츄 테마가 우선한다', () => {
+    const match = new OfflineMatch({ seed: 5 });
+    const view = viewWithCalls(match.view, {
+      grandCalls: [false, false, true, false],
+      smallCalls: [true, false, false, true],
+    });
+    expect(callFeltTheme(view)).toBe(CALL_FELT.GRAND);
+    expect(callFeltTheme(view)?.backgroundColor).not.toBe(CALL_FELT.SMALL.backgroundColor);
+    // 기본 다크 그린 펠트(#0E2B23)와도 분명히 다르다
+    expect(callFeltTheme(view)?.backgroundColor).not.toBe('#0E2B23');
   });
 });
 
