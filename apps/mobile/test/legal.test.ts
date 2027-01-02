@@ -5,6 +5,7 @@ import { chooseBotAction, getLegalPlays } from '@trickfour/game-engine';
 import type { ClientAction } from '../src/net/protocol';
 import {
   EMPTY_EXCHANGE_SLOTS,
+  EXCHANGE_SLOT_ORDER,
   assignExchangeCard,
   clearExchangeSlot,
   findMatchingPlay,
@@ -166,14 +167,18 @@ describe('대기 중 카드 미리 선택 유지 (retainSelectedInHand)', () => 
 
 describe('교환 슬롯 헬퍼', () => {
   it('세 슬롯에 서로 다른 카드 3장이 채워져야 완료된다', () => {
+    // 자동 진행 순서는 상대 2명 먼저(왼쪽 → 오른쪽), 팀원 마지막
+    expect(EXCHANGE_SLOT_ORDER).toEqual(['toPrevious', 'toNext', 'toPartner']);
+
     let slots = { ...EMPTY_EXCHANGE_SLOTS };
     expect(isExchangeComplete(slots)).toBe(false);
     expect(firstEmptySlot(slots)).toBe('toPrevious');
 
     slots = assignExchangeCard(slots, 'toPrevious', 'SUN-5');
+    expect(firstEmptySlot(slots)).toBe('toNext');
+    slots = assignExchangeCard(slots, 'toNext', 'STAR-9');
     expect(firstEmptySlot(slots)).toBe('toPartner');
     slots = assignExchangeCard(slots, 'toPartner', 'MOON-7');
-    slots = assignExchangeCard(slots, 'toNext', 'STAR-9');
     expect(slots).toEqual({ toNext: 'STAR-9', toPartner: 'MOON-7', toPrevious: 'SUN-5' });
     expect(isExchangeComplete(slots)).toBe(true);
     expect(firstEmptySlot(slots)).toBeNull();

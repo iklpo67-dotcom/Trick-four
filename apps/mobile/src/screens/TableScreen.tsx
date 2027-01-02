@@ -268,10 +268,11 @@ export function TableScreen() {
 
   const sentBySeat = new Map<Seat, Card>();
   for (const item of view.yourSent) sentBySeat.set(item.to, item.card);
+  // 보낸 카드 표시 순서도 교환 진행 순서(왼쪽 상대 → 오른쪽 상대 → 팀원)와 맞춘다.
   const sentEntries = [
     { slot: 'toPrevious' as const, dir: '← 왼쪽', seat: leftSeat, card: sentBySeat.get(leftSeat) },
-    { slot: 'toPartner' as const, dir: '↑ 팀원', seat: topSeat, card: sentBySeat.get(topSeat) },
     { slot: 'toNext' as const, dir: '→ 오른쪽', seat: rightSeat, card: sentBySeat.get(rightSeat) },
+    { slot: 'toPartner' as const, dir: '↑ 팀원', seat: topSeat, card: sentBySeat.get(topSeat) },
   ].filter((entry): entry is { slot: 'toPrevious' | 'toPartner' | 'toNext'; dir: string; seat: Seat; card: Card } => entry.card !== undefined);
   const receivedEntries = view.received.map((item) => ({ seat: item.from, card: item.card }));
   const exchangeSummaryReady = sentEntries.length === 3 && receivedEntries.length === 3;
@@ -344,7 +345,7 @@ export function TableScreen() {
         const complete = isExchangeComplete(slots);
         return (
           <View style={styles.panelBox}>
-            <Text style={styles.promptTitle}>카드 3장 교환 — 좌석 방향에 맞춰 1장씩</Text>
+            <Text style={styles.promptTitle}>카드 3장 교환 — ← 왼쪽 · → 오른쪽 · ↑ 팀원 순</Text>
             <ExchangeBoard
               you={you}
               names={names}

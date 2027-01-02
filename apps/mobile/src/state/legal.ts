@@ -86,7 +86,8 @@ export type ExchangeSlots = Record<ExchangeSlot, string | null>;
 
 export const EMPTY_EXCHANGE_SLOTS: ExchangeSlots = { toNext: null, toPartner: null, toPrevious: null };
 
-export const EXCHANGE_SLOT_ORDER: readonly ExchangeSlot[] = ['toPrevious', 'toPartner', 'toNext'];
+// 패 교환 자동 진행 순서: 왼쪽 상대 → 오른쪽 상대 → 팀원(마지막)
+export const EXCHANGE_SLOT_ORDER: readonly ExchangeSlot[] = ['toPrevious', 'toNext', 'toPartner'];
 
 /**
  * 교환 슬롯에 카드 배정.
