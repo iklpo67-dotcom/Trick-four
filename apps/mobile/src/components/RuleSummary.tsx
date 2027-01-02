@@ -38,7 +38,7 @@ export function RuleSummaryCard({ defaultOpen = false }: { defaultOpen?: boolean
       >
         <View style={styles.flex}>
           <Text style={styles.cardTitle}>📖 룰 요약 — 30초 퀵 가이드</Text>
-          <Text style={styles.teaser}>그랜드·스몰 콜 · 특수패 4종(참새·개·봉황·용) · 폭탄 · 원투</Text>
+          <Text style={styles.teaser}>라지티츄·스몰티츄 콜 · 특수패 4종(참새·개·봉황·용) · 폭탄 · 원투</Text>
         </View>
         <Text style={styles.toggle}>{open ? '접기 ▲' : '펼치기 ▼'}</Text>
       </Pressable>

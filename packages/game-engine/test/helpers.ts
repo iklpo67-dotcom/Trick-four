@@ -102,9 +102,10 @@ export function startPlay(
   const grand = options.grandCalls ?? [false, false, false, false];
   for (const seat of SEATS) state = decideGrandCall(state, seat, grand[seat]!);
   for (const seat of SEATS) state = submitExchange(state, seat, picks[seat]!);
-  const small = options.smallCalls ?? [false, false, false, false];
-  for (const seat of SEATS) state = decideSmallCall(state, seat, small[seat]!);
   if (state.phase !== 'PLAY') throw new Error(`scenario did not reach PLAY (phase=${state.phase})`);
+  // 교환 직후 바로 PLAY로 진입한다 — 스몰티츄는 PLAY에서 첫 패 전에 true로 선언한다.
+  const small = options.smallCalls ?? [false, false, false, false];
+  for (const seat of SEATS) if (small[seat]) state = decideSmallCall(state, seat, true);
   return state;
 }
 

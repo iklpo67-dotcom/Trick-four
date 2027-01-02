@@ -115,9 +115,14 @@ describe('매치 시작 · 그랜드 콜 · 6장 배분 · 교환 · 스몰 콜'
     state = submitExchange(state, 2, picks[2]!);
     expect(state.phase).toBe('EXCHANGE');
     state = submitExchange(state, 3, picks[3]!);
-    expect(state.phase).toBe('SMALL_CALL');
+    // 교환 직후 별도 스몰티츄 대기 단계 없이 바로 PLAY로 진입한다 (참새 보유자가 첫 리드)
+    expect(state.phase).toBe('PLAY');
+    expect(state.turnSeat).toBe(mahjongHolder(state));
+    expect(state.trickLeader).toBe(mahjongHolder(state));
+    expect(state.trickNumber).toBe(1);
+    expect(state.hasPlayed).toEqual([false, false, false, false]);
+    expect(state.smallCalls).toEqual([false, false, false, false]);
     expect(state.hands.map((h) => h.length)).toEqual([14, 14, 14, 14]);
-    expect(state.smallDecided).toEqual([false, false, false, false]);
 
     // 카드 보존
     const allIds = state.hands.flat().map((c) => c.id);
@@ -144,7 +149,7 @@ describe('매치 시작 · 그랜드 콜 · 6장 배분 · 교환 · 스몰 콜'
     }
   });
 
-  it('스몰 콜: 그랜드 콜한 플레이어는 스몰 콜 불가, 4명 결정 후 PLAY 시작 — 마작 보유자가 리드', () => {
+  it('스몰티츄: 교환 직후 PLAY에서 첫 패 전까지 선언 가능 — 라지티츄 선언자는 불가, 참새 보유자가 리드', () => {
     let state = createMatch({ seed: 11 });
     for (const seat of SEATS) state = decideGrandCall(state, seat, seat === 0);
     const picks = state.hands.map((hand) => ({
@@ -153,24 +158,31 @@ describe('매치 시작 · 그랜드 콜 · 6장 배분 · 교환 · 스몰 콜'
       toPrevious: hand[2]!.id,
     }));
     for (const seat of SEATS) state = submitExchange(state, seat, picks[seat]!);
-    expect(state.phase).toBe('SMALL_CALL');
-
-    expectRuleError(() => decideSmallCall(state, 0, true), 'CANNOT_CALL_BOTH');
-    state = decideSmallCall(state, 0, false);
-    expectRuleError(() => decideSmallCall(state, 0, false), 'ALREADY_DECIDED');
-    state = decideSmallCall(state, 1, true);
-    state = decideSmallCall(state, 2, false);
-    expect(state.phase).toBe('SMALL_CALL');
-    state = decideSmallCall(state, 3, false);
-
+    // 교환 완료 → 곧바로 PLAY (SMALL_CALL 대기 단계 없음)
     expect(state.phase).toBe('PLAY');
-    expect(state.smallCalls).toEqual([false, true, false, false]);
     expect(state.turnSeat).toBe(mahjongHolder(state));
     expect(state.trickLeader).toBe(mahjongHolder(state));
     expect(state.trickNumber).toBe(1);
     expect(state.currentPlay).toBeNull();
     expect(state.hasPlayed).toEqual([false, false, false, false]);
+
+    // 라지티츄(seat 0)는 스몰티츄 불가
+    expectRuleError(() => decideSmallCall(state, 0, true), 'CANNOT_CALL_BOTH');
+    // PLAY에서는 true 선언만 가능
+    expectRuleError(() => decideSmallCall(state, 1, false), 'INVALID_ACTION');
+    state = decideSmallCall(state, 1, true);
+    expect(state.phase).toBe('PLAY');
+    expect(state.smallCalls).toEqual([false, true, false, false]);
     expectRuleError(() => decideSmallCall(state, 1, true), 'ALREADY_CALLED');
+
+    // 내 차례가 아니어도, 아직 첫 카드를 내지 않았으면 선언할 수 있다
+    const leader = state.turnSeat;
+    const other = ([0, 1, 2, 3] as const).find((seat) => seat !== leader && seat !== 1 && seat !== 0)!;
+    state = decideSmallCall(state, other, true);
+    expect(state.smallCalls[other]).toBe(true);
+    // 참새 보유자가 첫 카드를 내기 전까지는 여전히 PLAY
+    expect(state.phase).toBe('PLAY');
+    expect(state.hasPlayed).toEqual([false, false, false, false]);
   });
 });
 

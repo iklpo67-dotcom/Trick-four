@@ -45,6 +45,7 @@ import {
 } from '../state/legal';
 import { useAppState } from '../state/useAppStore';
 import { cardFace, colors, comboLabel, font, radius, spacing } from '../theme';
+import { CALL_VISUAL, activeCalls, callOfSeat, callerDisplay } from '../utils/calls';
 import { seatRelationLabel, teamRelation } from '../utils/format';
 
 function connectionText(connection: AppState['connection']): string {
@@ -57,7 +58,7 @@ function connectionText(connection: AppState['connection']): string {
 /**
  * 게임 테이블 (핵심 화면)
  * - 상·좌·우 상대 좌석 + 하단 내 손패, 중앙 트릭 영역, 턴 타이머
- * - 페이즈별 컨트롤: 그랜드 콜 · 교환 · 스몰 콜 · 플레이/폭탄/패스 · 용 양도 · 소원 · 라운드/매치 결과
+ * - 페이즈별 컨트롤: 라지티츄 · 교환 · 플레이/스몰티츄/폭탄/패스 · 용 양도 · 소원 · 라운드/매치 결과
  */
 export function TableScreen() {
   const state = useAppState();
@@ -99,15 +100,16 @@ export function TableScreen() {
     }
   }, [view?.phase]);
 
-  // 4명 교환이 끝나 SMALL_CALL로 넘어가는 순간, 보낸/받은 카드 결과를 한 번 크게 띄운다.
-  // (보낸 카드는 엔진이 view.yourSent로, 받은 카드는 view.received로 알려 준다)
+  // 4명 교환이 끝나 PLAY로 넘어가는 순간, 보낸/받은 카드 결과를 한 번 크게 띄운다.
+  // (교환 완료 → 별도 스몰티츄 대기 단계 없이 바로 PLAY로 들어간다. 보낸 카드는 엔진이
+  //  view.yourSent로, 받은 카드는 view.received로 알려 준다)
   const phase = view?.phase ?? null;
   const roundNumber = view?.roundNumber ?? null;
   const receivedCount = view?.received.length ?? 0;
   const sentCount = view?.yourSent.length ?? 0;
   useEffect(() => {
     if (
-      phase === 'SMALL_CALL' &&
+      (phase === 'PLAY' || phase === 'SMALL_CALL') &&
       receivedCount === 3 &&
       sentCount === 3 &&
       roundNumber !== null &&
@@ -161,7 +163,7 @@ export function TableScreen() {
     const info = seatMeta(seat);
     const conn = seatConn(seat);
     const finished = view.finishOrder.includes(seat);
-    const call: 'GRAND' | 'SMALL' | null = view.grandCalls[seat] ? 'GRAND' : view.smallCalls[seat] ? 'SMALL' : null;
+    const call: 'GRAND' | 'SMALL' | null = callOfSeat(view, seat);
     return {
       seat,
       nickname: names[seat]!,
@@ -274,6 +276,10 @@ export function TableScreen() {
   const roundResult = view.roundResult;
   const canAdvanceEarly = playMode === 'offline' || match.mode !== 'custom' || room?.hostSeat === you;
 
+  // 이번 라운드에 선언된 콜 현황 (라지티츄 / 스몰티츄) — 선언이 있으면 테이블 상단에 항상 굵게 표시
+  const callEntries = activeCalls(view);
+  const showCallStrip = callEntries.length > 0 && view.phase !== 'ROUND_END' && view.phase !== 'MATCH_END';
+
   const timerLabel = state.timer
     ? state.timer.phase === 'PLAY'
       ? state.timer.seat === you
@@ -293,11 +299,13 @@ export function TableScreen() {
       case 'GRAND_DECISION':
         return (
           <View style={styles.panelBox}>
-            <Text style={styles.promptTitle}>그랜드 콜 하시겠습니까?</Text>
-            <Text style={styles.promptDesc}>첫 번째로 아웃하면 우리 팀 +200 · 실패하면 −200</Text>
+            <View style={[styles.callPromptBox, { borderColor: CALL_VISUAL.GRAND.border, backgroundColor: CALL_VISUAL.GRAND.surface }]}>
+              <Text style={[styles.promptTitle, { color: CALL_VISUAL.GRAND.badgeBg }]}>🔥 라지티츄를 선언하시겠습니까?</Text>
+              <Text style={styles.promptDesc}>8장을 확인한 직후 한 번만 선언 · 내가 첫 번째로 아웃하면 우리 팀 +200, 아니면 −200</Text>
+            </View>
             <View style={styles.actionRow}>
               <Button
-                label="그랜드 콜!"
+                label="🔥 라지티츄 선언 (+200/−200)"
                 variant="gold"
                 style={styles.flex}
                 onPress={() => appController.sendAction({ type: 'decideGrandCall', call: true })}
@@ -316,7 +324,7 @@ export function TableScreen() {
         const decided = view.grandDecided.filter(Boolean).length;
         return (
           <View style={styles.panelBox}>
-            <Text style={styles.waitTitle}>다른 플레이어의 그랜드 콜 결정을 기다리는 중… ({decided}/4)</Text>
+            <Text style={styles.waitTitle}>다른 플레이어의 라지티츄 결정을 기다리는 중… ({decided}/4)</Text>
             <Text style={styles.waitDesc}>모두 결정하면 카드 6장을 더 받고 교환 단계로 넘어갑니다.</Text>
           </View>
         );
@@ -376,8 +384,10 @@ export function TableScreen() {
       case 'SMALL_DECISION':
         return (
           <View style={styles.panelBox}>
-            <Text style={styles.promptTitle}>스몰 콜 하시겠습니까?</Text>
-            <Text style={styles.promptDesc}>첫 번째로 아웃하면 우리 팀 +100 · 실패하면 −100</Text>
+            <View style={[styles.callPromptBox, { borderColor: CALL_VISUAL.SMALL.border, backgroundColor: CALL_VISUAL.SMALL.surface }]}>
+              <Text style={[styles.promptTitle, { color: CALL_VISUAL.SMALL.badgeBg }]}>★ 스몰티츄를 선언하시겠습니까?</Text>
+              <Text style={styles.promptDesc}>내가 첫 번째로 아웃하면 우리 팀 +100, 아니면 −100</Text>
+            </View>
             {exchangeSummaryReady ? (
               <Pressable
                 accessibilityRole="button"
@@ -390,7 +400,7 @@ export function TableScreen() {
             ) : null}
             <View style={styles.actionRow}>
               <Button
-                label="스몰 콜!"
+                label="★ 스몰티츄 선언 (+100/−100)"
                 variant="gold"
                 style={styles.flex}
                 onPress={() => appController.sendAction({ type: 'decideSmallCall', call: true })}
@@ -409,7 +419,7 @@ export function TableScreen() {
         const decided = view.smallDecided.filter(Boolean).length;
         return (
           <View style={styles.panelBox}>
-            <Text style={styles.waitTitle}>다른 플레이어의 스몰 콜 결정을 기다리는 중… ({decided}/4)</Text>
+            <Text style={styles.waitTitle}>다른 플레이어의 스몰티츄 결정을 기다리는 중… ({decided}/4)</Text>
             <Text style={styles.waitDesc}>모두 결정하면 참새를 가진 플레이어가 첫 트릭을 리드합니다.</Text>
           </View>
         );
@@ -446,6 +456,29 @@ export function TableScreen() {
         const canBomb = view.legal.canPlayOutOfTurnBomb && legalPlays.length > 0;
         return (
           <View style={styles.panelBox}>
+            {view.legal.canCallSmall ? (
+              <View
+                style={[
+                  styles.smallCallBar,
+                  { borderColor: CALL_VISUAL.SMALL.border, backgroundColor: CALL_VISUAL.SMALL.surface },
+                ]}
+              >
+                <View style={styles.flex}>
+                  <Text style={[styles.smallCallTitle, { color: CALL_VISUAL.SMALL.badgeBg }]}>
+                    ★ 스몰티츄 — 첫 카드를 내기 전이면 지금 선언!
+                  </Text>
+                  <Text style={styles.smallCallDesc}>
+                    참새가 나오기 전부터 내 차례가 아니어도 언제든 가능 · 첫 아웃이면 +100, 아니면 −100
+                  </Text>
+                </View>
+                <Button
+                  label="★ 스몰티츄 (+100/−100)"
+                  variant="gold"
+                  small
+                  onPress={() => appController.sendAction({ type: 'decideSmallCall', call: true })}
+                />
+              </View>
+            ) : null}
             <View style={styles.playHeadRow}>
               <Text style={[styles.turnText, isMyTurn && { color: colors.accentSoft }]} numberOfLines={1}>
                 {isMyTurn
@@ -454,14 +487,6 @@ export function TableScreen() {
                     : '🟢 내 차례 — 조합을 고르거나 패스하세요'
                   : `⏳ ${names[view.turnSeat]}(${seatRelationLabel(you, view.turnSeat)}) 차례…`}
               </Text>
-              {view.legal.canCallSmall ? (
-                <Button
-                  label="스몰 콜!"
-                  variant="gold"
-                  small
-                  onPress={() => appController.sendAction({ type: 'decideSmallCall', call: true })}
-                />
-              ) : null}
             </View>
 
             {view.legal.mustFulfillWish && view.wish ? (
@@ -586,6 +611,35 @@ export function TableScreen() {
         leaveLabel={playMode === 'offline' ? '연습 종료' : '나가기'}
       />
 
+      {showCallStrip ? (
+        <View
+          accessibilityLabel={`활성 콜 선언: ${callEntries
+            .map(
+              (entry) =>
+                `${CALL_VISUAL[entry.kind].label} ${callerDisplay(entry.seat, you, (seat) => names[seat]!, (seat) => seatRelationLabel(you, seat))}`,
+            )
+            .join(', ')}`}
+          style={styles.callStrip}
+        >
+          <Text style={styles.callStripTitle}>📣 콜 선언</Text>
+          <View style={styles.callStripChips}>
+            {callEntries.map((entry) => {
+              const visual = CALL_VISUAL[entry.kind];
+              return (
+                <View
+                  key={`${entry.kind}-${entry.seat}`}
+                  style={[styles.callStripChip, { backgroundColor: visual.badgeBg, borderColor: visual.glow }]}
+                >
+                  <Text style={[styles.callStripChipText, { color: visual.badgeText }]} numberOfLines={1}>
+                    {visual.badge}: {callerDisplay(entry.seat, you, (seat) => names[seat]!, (seat) => seatRelationLabel(you, seat))}
+                  </Text>
+                </View>
+              );
+            })}
+          </View>
+        </View>
+      ) : null}
+
       <View style={styles.tableFelt}>
         <View style={styles.topSeat}>
           <SeatBadge {...badgeProps(topSeat)} />
@@ -699,7 +753,7 @@ export function TableScreen() {
                 {roundResult.callEvents.map((event) => (
                   <Text key={`${event.seat}-${event.kind}`} style={styles.callEventText}>
                     • {names[event.seat]}({seatRelationLabel(you, event.seat)}){' '}
-                    {event.kind === 'GRAND' ? '그랜드' : '스몰'} {event.success ? '성공' : '실패'}{' '}
+                    {event.kind === 'GRAND' ? '🔥 라지티츄' : '★ 스몰티츄'} {event.success ? '성공' : '실패'}{' '}
                     {event.points > 0 ? `+${event.points}` : `${event.points}`}
                   </Text>
                 ))}
@@ -878,6 +932,41 @@ const styles = StyleSheet.create({
     borderColor: colors.borderSoft,
     paddingVertical: spacing.xs,
   },
+  callStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.xs,
+    marginHorizontal: spacing.sm,
+    marginTop: spacing.xs,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 4,
+    borderRadius: radius.md,
+    borderWidth: 2,
+    borderColor: colors.gold,
+    backgroundColor: colors.surfaceAlt,
+  },
+  callStripTitle: {
+    color: colors.goldSoft,
+    fontSize: font.xxs,
+    fontWeight: '900',
+  },
+  callStripChips: {
+    flex: 1,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing.xs,
+    justifyContent: 'flex-end',
+  },
+  callStripChip: {
+    borderWidth: 2,
+    borderRadius: radius.pill,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 2,
+  },
+  callStripChipText: {
+    fontSize: font.xs,
+    fontWeight: '900',
+  },
   topSeat: {
     alignItems: 'center',
     paddingTop: spacing.xs,
@@ -959,6 +1048,31 @@ const styles = StyleSheet.create({
     fontSize: font.xxs,
     fontWeight: '700',
     maxWidth: 84,
+  },
+  callPromptBox: {
+    borderWidth: 2,
+    borderRadius: radius.md,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs + 2,
+    gap: 2,
+  },
+  smallCallBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    borderWidth: 2,
+    borderRadius: radius.md,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs + 2,
+  },
+  smallCallTitle: {
+    fontSize: font.xs,
+    fontWeight: '900',
+  },
+  smallCallDesc: {
+    color: colors.textMuted,
+    fontSize: font.xxs,
+    fontWeight: '700',
   },
   promptTitle: {
     color: colors.text,

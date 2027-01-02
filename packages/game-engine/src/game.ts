@@ -2,10 +2,11 @@
  * 트릭포(TrickFour) 4인 2:2 팀전 상태 머신 (순수 함수 리듀서)
  *
  * 라운드 흐름:
- *   GRAND_CALL (8장 배분 후 그랜드 콜 결정)
+ *   GRAND_CALL (8장 배분 후 라지티츄 결정)
  *     → EXCHANGE (6장 추가 배분 후 카드 교환: toNext / toPartner / toPrevious)
- *     → SMALL_CALL (스몰 콜 결정)
- *     → PLAY (트릭 진행; 폭탄은 오프턴 인터럽트 허용)
+ *     → PLAY (교환 직후 바로 진입 — 참새 보유자가 첫 리드. 스몰티츄는 PLAY에서
+ *             아직 첫 카드를 내지 않았으면 차례와 무관하게 언제든 선언 가능)
+ *     → (PLAY 내) 폭탄은 오프턴 인터럽트 허용
  *         ├─ DRAGON_GIFT (용이 트릭을 이겼을 때 상대를 골라 양도)
  *         └─ ROUND_END / MATCH_END (라운드 정산, 1000점 도달 시 매치 종료)
  *
@@ -274,7 +275,7 @@ function initRound(
       index += 1;
     }
   }
-  const deckRemaining = deck.slice(index); // 24장 (그랜드 콜 결정 후 6장씩 추가 배분)
+  const deckRemaining = deck.slice(index); // 24장 (라지티츄 결정 후 6장씩 추가 배분)
   return {
     rulesetVersion: RULESET_VERSION,
     targetScore: meta.targetScore,
@@ -441,19 +442,19 @@ export function beginNextRound(state: GameState, options: DealOptions = {}): Gam
 }
 
 // ---------------------------------------------------------------------------
-// GRAND_CALL (8장 배분 후 그랜드 콜)
+// GRAND_CALL (8장 배분 후 라지티츄)
 // ---------------------------------------------------------------------------
 
 export function decideGrandCall(state: GameState, seat: Seat, call: boolean): GameState {
   assertSeat(seat);
   if (state.phase !== 'GRAND_CALL') {
-    throw new GameRuleError('INVALID_PHASE', '그랜드 콜은 8장 배분 직후에만 결정할 수 있습니다.');
+    throw new GameRuleError('INVALID_PHASE', '라지티츄는 8장 배분 직후에만 결정할 수 있습니다.');
   }
   if (typeof call !== 'boolean') {
     throw new GameRuleError('INVALID_ACTION', 'call은 boolean이어야 합니다.');
   }
   if (state.grandDecided[seat]) {
-    throw new GameRuleError('ALREADY_DECIDED', '이미 그랜드 콜 여부를 결정했습니다.');
+    throw new GameRuleError('ALREADY_DECIDED', '이미 라지티츄 여부를 결정했습니다.');
   }
   const next = cloneState(state);
   next.grandCalls[seat] = call;
@@ -548,14 +549,16 @@ export function submitExchange(state: GameState, seat: Seat, pick: ExchangePick)
       next.hands[s] = sortHand(next.hands[s]);
       next.received[s].sort((a, b) => a.from - b.from);
     }
-    next.phase = 'SMALL_CALL';
+    // 실제 티츄처럼 교환 직후 별도의 스몰티츄 일괄 결정 단계를 두지 않고 바로 PLAY로 들어간다.
+    // (참새 보유자가 첫 트릭을 리드하고, 스몰티츄 선언은 PLAY에서 첫 카드를 내기 전까지 언제든 가능)
     next.smallDecided = quad(false, false, false, false);
+    startPlay(next);
   }
   return next;
 }
 
 // ---------------------------------------------------------------------------
-// SMALL_CALL (스몰 콜 선언)
+// SMALL_CALL (스몰티츄 선언 — 레거시 일괄 결정 단계 + PLAY 중 늦은 선언)
 // ---------------------------------------------------------------------------
 
 function startPlay(s: GameState): void {
@@ -578,9 +581,10 @@ function startPlay(s: GameState): void {
 }
 
 /**
- * 스몰 콜 결정.
- * - SMALL_CALL 단계: call=false로 "선언 안 함" 결정.
- * - PLAY 단계: 아직 첫 카드를 내지 않은 플레이어가 call=true로 늦게 선언 가능(차례와 무관).
+ * 스몰티츄(스몰 콜) 선언.
+ * - PLAY 단계(기본 경로): 아직 첫 카드를 내지 않은 플레이어가 call=true로 선언(차례와 무관).
+ *   교환 직후 바로 PLAY로 들어가므로, 참새가 아직 나오지 않은 순간부터 첫 패를 내기 전까지 언제든 누를 수 있다.
+ * - SMALL_CALL 단계(레거시 호환): call=false로 "선언 안 함" 결정.
  */
 export function decideSmallCall(state: GameState, seat: Seat, call: boolean): GameState {
   assertSeat(seat);
@@ -589,10 +593,10 @@ export function decideSmallCall(state: GameState, seat: Seat, call: boolean): Ga
   }
   if (state.phase === 'SMALL_CALL') {
     if (call && state.grandCalls[seat]) {
-      throw new GameRuleError('CANNOT_CALL_BOTH', '그랜드 콜을 선언한 플레이어는 스몰 콜을 선언할 수 없습니다.');
+      throw new GameRuleError('CANNOT_CALL_BOTH', '라지티츄를 선언한 플레이어는 스몰티츄를 선언할 수 없습니다.');
     }
     if (state.smallDecided[seat]) {
-      throw new GameRuleError('ALREADY_DECIDED', '이미 스몰 콜 여부를 결정했습니다.');
+      throw new GameRuleError('ALREADY_DECIDED', '이미 스몰티츄 여부를 결정했습니다.');
     }
     const next = cloneState(state);
     next.smallDecided[seat] = true;
@@ -604,23 +608,23 @@ export function decideSmallCall(state: GameState, seat: Seat, call: boolean): Ga
   }
   if (state.phase === 'PLAY') {
     if (call && state.grandCalls[seat]) {
-      throw new GameRuleError('CANNOT_CALL_BOTH', '그랜드 콜을 선언한 플레이어는 스몰 콜을 선언할 수 없습니다.');
+      throw new GameRuleError('CANNOT_CALL_BOTH', '라지티츄를 선언한 플레이어는 스몰티츄를 선언할 수 없습니다.');
     }
     if (state.smallCalls[seat]) {
-      throw new GameRuleError('ALREADY_CALLED', '이미 스몰 콜을 선언했습니다.');
+      throw new GameRuleError('ALREADY_CALLED', '이미 스몰티츄를 선언했습니다.');
     }
     if (state.hasPlayed[seat]) {
-      throw new GameRuleError('CALL_TOO_LATE', '첫 카드를 낸 뒤에는 스몰 콜을 선언할 수 없습니다.');
+      throw new GameRuleError('CALL_TOO_LATE', '첫 카드를 낸 뒤에는 스몰티츄를 선언할 수 없습니다.');
     }
     if (!call) {
-      throw new GameRuleError('INVALID_ACTION', '플레이가 시작된 뒤에는 스몰 콜(true)만 선언할 수 있습니다.');
+      throw new GameRuleError('INVALID_ACTION', '플레이가 시작된 뒤에는 스몰티츄(true)만 선언할 수 있습니다.');
     }
     const next = cloneState(state);
     next.smallCalls[seat] = true;
     next.smallDecided[seat] = true;
     return next;
   }
-  throw new GameRuleError('INVALID_PHASE', '지금은 스몰 콜을 선언할 수 있는 단계가 아닙니다.');
+  throw new GameRuleError('INVALID_PHASE', '지금은 스몰티츄를 선언할 수 있는 단계가 아닙니다.');
 }
 
 // ---------------------------------------------------------------------------

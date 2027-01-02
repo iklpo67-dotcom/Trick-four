@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BOT_SMALL_CALL_THRESHOLD,
   type BotOptions,
   type GameState,
   SEATS,
@@ -283,6 +284,47 @@ describe('봇 전체 매치 시뮬레이션', () => {
     expect(s.phase).toBe('EXCHANGE');
     expect(state.phase).toBe('PLAY');
   });
+
+  it('봇은 교환 직후 PLAY에서 첫 패 전 강한 손패면 스몰티츄를 한 번 선언한 뒤 카드를 낸다', () => {
+    const strong = startPlay(
+      fillPostHands({
+        0: [
+          'MAHJONG',
+          'DRAGON',
+          'PHOENIX',
+          'SUN-14',
+          'MOON-14',
+          'STAR-14',
+          'CLOUD-14',
+          'SUN-13',
+          'MOON-13',
+          'STAR-13',
+          'CLOUD-13',
+          'SUN-12',
+          'MOON-12',
+          'STAR-12',
+        ],
+      }),
+    );
+    // 교환 직후 바로 PLAY — 참새 보유자(좌석 0)가 리드
+    expect(strong.phase).toBe('PLAY');
+    expect(strong.turnSeat).toBe(0);
+    expect(handStrength(strong.hands[0])).toBeGreaterThanOrEqual(BOT_SMALL_CALL_THRESHOLD);
+    const call = chooseBotAction(strong, 0);
+    expect(call).toEqual({ type: 'decideSmallCall', call: true });
+    const called = applyBotAction(strong, 0, call!);
+    expect(called.smallCalls[0]).toBe(true);
+    expect(called.hasPlayed[0]).toBe(false);
+    // 이미 선언했으므로 다음에는 카드를 낸다 (반복 선언 없음)
+    const play = chooseBotAction(called, 0);
+    expect(play?.type).toBe('playCards');
+
+    // 약한 손패는 선언 없이 바로 카드를 낸다
+    const weak = startPlay(fillPostHands({ 0: ['MAHJONG', 'SUN-2', 'SUN-3'] }));
+    expect(weak.turnSeat).toBe(0);
+    expect(handStrength(weak.hands[0])).toBeLessThan(BOT_SMALL_CALL_THRESHOLD);
+    expect(chooseBotAction(weak, 0)?.type).toBe('playCards');
+  });
 });
 
 describe('chooseTimeoutAction', () => {
@@ -301,8 +343,7 @@ describe('chooseTimeoutAction', () => {
       expect(action?.type).toBe('submitExchange');
       state = applyBotAction(state, seat, action!);
     }
-    expect(state.phase).toBe('SMALL_CALL');
-    for (const seat of SEATS) state = applyBotAction(state, seat, chooseTimeoutAction(state, seat)!);
+    // 교환 완료 → 별도 스몰티츄 대기 단계 없이 바로 PLAY
     expect(state.phase).toBe('PLAY');
     // PLAY 리드: 가장 낮은 비폭탄 합법 수
     const leadAction = chooseTimeoutAction(state, state.turnSeat);

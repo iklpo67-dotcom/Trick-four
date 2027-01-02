@@ -7,9 +7,9 @@
  * 모든 결정은 합법 수(getLegalPlays) 안에서만 고르며, 최종 판정은 항상
  * 서버가 엔진 순수 함수(playCards 등)로 다시 검증한다.
  *
- * - 그랜드 콜: 카드 가치 합이 높은 매우 강한 8장 손패에서만 선언
+ * - 라지티츄(그랜드 콜): 카드 가치 합이 높은 매우 강한 8장 손패에서만 선언
  * - 교환: 파트너에게 가장 좋은 카드 1장, 상대 둘에게 지키기 가장 덜 중요한 카드 2장
- * - 스몰 콜: 교환 후 14장 손패가 충분히 강하면 선언
+ * - 스몰티츄(스몰 콜): 교환 후 14장 손패가 충분히 강하면 첫 패를 내기 전에 선언
  * - 리드: 낮고 점수 없는 조합 선호(마작 리드 시 소원 선언), 폭탄/용 리드 회피
  * - 추종: 파트너가 이기고 있으면 패스, 아니면 가장 싸게 이기는 수
  * - 폭탄: 상대가 콜했거나 트릭에 점수가 크거나 상대가 곧 아웃할 때만 사용
@@ -43,9 +43,9 @@ export type BotAction =
   | { type: 'beginNextRound' };
 
 export interface BotOptions {
-  /** 그랜드 콜 선언 허용 (기본 true, 매우 보수적 기준) */
+  /** 라지티츄 선언 허용 (기본 true, 매우 보수적 기준) */
   callGrand?: boolean;
-  /** 스몰 콜 선언 허용 (기본 true) */
+  /** 스몰티츄 선언 허용 (기본 true) */
   callSmall?: boolean;
   /** 차례가 아닐 때 오프턴 폭탄 사용 (기본 true, 상대 위협 시에만) */
   outOfTurnBomb?: boolean;
@@ -326,8 +326,22 @@ export function chooseBotAction(
         handStrength(state.hands[seat]) >= BOT_SMALL_CALL_THRESHOLD;
       return { type: 'decideSmallCall', call };
     }
-    case 'PLAY':
+    case 'PLAY': {
+      // 교환 직후 PLAY로 바로 진입하므로, 자기 차례가 왔는데 아직 첫 카드를 내지 않았고
+      // 손패가 충분히 강하면 먼저 스몰티츄를 한 번 선언하고 카드를 낸다.
+      // (smallCalls가 true가 되면 다시 선언하지 않으므로 반복·무한 루프는 없다)
+      if (
+        state.turnSeat === seat &&
+        opts.callSmall &&
+        !state.hasPlayed[seat] &&
+        !state.smallCalls[seat] &&
+        !state.grandCalls[seat] &&
+        handStrength(state.hands[seat]) >= BOT_SMALL_CALL_THRESHOLD
+      ) {
+        return { type: 'decideSmallCall', call: true };
+      }
       return choosePlay(state, seat, opts);
+    }
     case 'DRAGON_GIFT': {
       if (state.pendingDragonGift === null || state.pendingDragonGift.seat !== seat) return null;
       return { type: 'chooseDragonGift', targetSeat: chooseGiftTarget(state, seat) };
@@ -371,7 +385,7 @@ export function applyBotAction(
 
 /**
  * 타임아웃 1회 때의 단순 기본 동작 (봇 휴리스틱보다 단순·보수적).
- * - 그랜드/스몰 콜: 선언 안 함
+ * - 라지티츄/스몰티츄: 선언 안 함
  * - 교환: 가장 낮은 카드 3장
  * - 리드: 가장 낮은 비폭탄 합법 수 (없으면 가장 약한 폭탄)
  * - 추종: 패스 가능하면 패스, 아니면 가장 싼 합법 수

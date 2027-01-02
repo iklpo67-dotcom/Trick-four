@@ -107,7 +107,7 @@ describe('HandFan · SeatBadge · TurnTimerBar · ScoreHeader 렌더 스모크',
     // 아직 고르지 않은 카드는 opacity 0.78로 덜 밝게 표시된다
     expect(html).toContain('opacity:0.78');
 
-    // PLAY 단계가 아니면(그랜드 콜 등) 손패 카드는 비활성 상태로 남는다
+    // PLAY 단계가 아니면(라지티츄 결정 등) 손패 카드는 비활성 상태로 남는다
     const nonPlay = getPlayerView(createMatch({ seed: 3 }), 0);
     const locked = renderToStaticMarkup(
       <HandFan view={nonPlay} selectedIds={[]} playableIds={new Set()} onCardPress={() => undefined} />,
@@ -133,7 +133,9 @@ describe('HandFan · SeatBadge · TurnTimerBar · ScoreHeader 렌더 스모크',
     expect(html).toContain('AI 별');
     expect(html).toContain('패 8');
     expect(html).toContain('차례');
-    expect(html).toContain('그랜드');
+    expect(html).toContain('🔥 라지티츄');
+    expect(html).toContain('라지티츄 선언');
+    expect(html).toContain('border-top-width:3px'); // 콜 선언 좌석은 굵은 강조 테두리
     expect(html).toContain('AI');
     expect(html).toContain('딜러');
     // 봇 좌석은 isBot이므로 사람 전용 '봇 대리' 배지는 붙지 않는다
@@ -147,6 +149,18 @@ describe('HandFan · SeatBadge · TurnTimerBar · ScoreHeader 렌더 스모크',
     expect(human).toContain('봇 대리');
     expect(human).toContain('탈주');
     expect(human).toContain('아웃');
+
+    // 스몰티츄 선언 좌석: 스카이 계열 강조 테두리(3px)·배경 + 큰 ★ 스몰티츄 배지
+    const small = renderToStaticMarkup(
+      <SeatBadge seat={1} nickname="AI 달" relation="opponent" handCount={14} isTurn={false} isBot call="SMALL" compact />,
+    );
+    expect(small).toContain('★ 스몰티츄');
+    expect(small).toContain('스몰티츄 선언');
+    expect(small).toContain('border-top-width:3px');
+    expect(small).toContain('background-color:rgba(10,53,80,1.00)');
+    expect(small).toContain('border-top-color:rgba(56,189,248,1.00)');
+    expect(small).not.toContain('그랜드');
+    expect(small).not.toContain('스몰 콜');
   });
 
   it('TurnTimerBar는 라벨과 남은 시간을 렌더한다', () => {
@@ -195,10 +209,6 @@ describe('TrickArea 렌더 스모크', () => {
     while (guard < 200) {
       guard += 1;
       if (match.phase === 'PLAY' && match.view.trickPlays.length > 0) break;
-      if (match.phase === 'SMALL_CALL' && match.needsHumanAction()) {
-        match.applyHumanAction({ type: 'decideSmallCall', call: false });
-        continue;
-      }
       if (match.stepBot()) continue;
       if (match.needsHumanAction()) {
         const view = match.view;
@@ -232,10 +242,10 @@ describe('TrickArea 렌더 스모크', () => {
 });
 
 describe('RuleSummary 렌더 스모크', () => {
-  it('RuleSummaryList는 그랜드·스몰 콜 · 특수패 4종 · 폭탄 · 원투를 렌더한다', () => {
+  it('RuleSummaryList는 라지티츄·스몰티츄 콜 · 특수패 4종 · 폭탄 · 원투를 렌더한다', () => {
     const html = renderToStaticMarkup(<RuleSummaryList />);
-    expect(html).toContain('그랜드 콜');
-    expect(html).toContain('스몰 콜');
+    expect(html).toContain('라지티츄');
+    expect(html).toContain('스몰티츄');
     expect(html).toContain('참새');
     expect(html).toContain('봉황');
     expect(html).toContain('포카드');
@@ -247,6 +257,6 @@ describe('RuleSummary 렌더 스모크', () => {
     expect(html).toContain('30초 퀵 가이드');
     expect(html).toContain('펼치기');
     expect(html).not.toContain('🎴 구성 · 목표');
-    expect(html).not.toContain('그랜드 콜:');
+    expect(html).not.toContain('라지티츄:');
   });
 });

@@ -108,10 +108,11 @@ describe('OfflineMatch (오프라인 1인 + AI 3명)', () => {
     expect(match.stateVersion).toBe(versionBefore + 1);
 
     match.advanceBots();
-    expect(match.phase).toBe('SMALL_CALL');
-    expect(match.view.status).toBe('SMALL_DECISION');
+    // 교환 완료 → 별도 스몰티츄 대기 단계 없이 바로 PLAY로 진입한다
+    expect(match.phase).toBe('PLAY');
+    expect(match.view.hand).toHaveLength(14);
   });
-  it('스몰 콜 → PLAY 진입 후 잘못된 플레이는 규칙 코드로 거부된다', () => {
+  it('교환 직후 PLAY 진입 후 잘못된 플레이는 규칙 코드로 거부된다', () => {
     const match = new OfflineMatch({ seed: 21 });
     match.advanceBots();
     match.applyHumanAction({ type: 'decideGrandCall', call: false });
@@ -121,9 +122,6 @@ describe('OfflineMatch (오프라인 1인 + AI 3명)', () => {
       type: 'submitExchange',
       pick: { toNext: hand[0]!.id, toPartner: hand[1]!.id, toPrevious: hand[2]!.id },
     });
-    match.advanceBots();
-    expect(match.phase).toBe('SMALL_CALL');
-    match.applyHumanAction({ type: 'decideSmallCall', call: false });
     match.advanceBots();
     expect(match.phase).toBe('PLAY');
 
@@ -163,6 +161,30 @@ describe('OfflineMatch (오프라인 1인 + AI 3명)', () => {
     }
   });
 
+  it('스몰티츄는 교환 직후 PLAY에서 첫 카드를 내기 전이면 내 차례가 아니어도 선언된다', () => {
+    const match = new OfflineMatch({ seed: 21 });
+    match.advanceBots();
+    match.applyHumanAction({ type: 'decideGrandCall', call: false });
+    match.advanceBots();
+    const hand = match.view.hand;
+    match.applyHumanAction({
+      type: 'submitExchange',
+      pick: { toNext: hand[0]!.id, toPartner: hand[1]!.id, toPrevious: hand[2]!.id },
+    });
+    // 아직 봇이 아무것도 하지 않은 직후 = 교환 완료 직후 PLAY(참새가 나오기 전)
+    expect(match.phase).toBe('PLAY');
+    expect(match.view.legal.canCallSmall).toBe(true);
+    const declared = match.applyHumanAction({ type: 'decideSmallCall', call: true });
+    expect(declared.ok).toBe(true);
+    expect(match.view.smallCalls[0]).toBe(true);
+    expect(match.view.legal.canCallSmall).toBe(false);
+    // 한 번 선언하면 다시 선언할 수 없다
+    expect(match.applyHumanAction({ type: 'decideSmallCall', call: true })).toMatchObject({
+      ok: false,
+      code: 'ALREADY_CALLED',
+    });
+  });
+
   it('같은 시드는 같은 배분과 같은 뷰를 만든다 (결정적)', () => {
     const a = new OfflineMatch({ seed: 99 });
     const b = new OfflineMatch({ seed: 99 });
@@ -193,9 +215,7 @@ describe('OfflineMatch (오프라인 1인 + AI 3명)', () => {
     expect(match.view.exchangeSubmitted[0]).toBe(true);
 
     match.advanceBots();
-    expect(match.phase).toBe('SMALL_CALL');
-    match.applyTimeout();
-    match.advanceBots();
+    // 교환 완료 → 바로 PLAY (스몰티츄 일괄 결정 단계 없음)
     expect(match.phase).toBe('PLAY');
     // 봇 차례이고 사람이 결정할 것이 없으면 null
     if (match.view.turnSeat !== 0) {

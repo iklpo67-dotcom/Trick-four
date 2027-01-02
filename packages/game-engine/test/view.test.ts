@@ -63,10 +63,13 @@ describe('getPlayerView — 비공개 정보 필터링', () => {
     }));
     for (const seat of SEATS) state = submitExchange(state, seat, picks[seat]!);
 
+    // 교환 직후 바로 PLAY — 참새 보유자가 리드(YOUR_LEAD), 나머지는 WAITING이지만 아직 첫 패 전이라 스몰티츄 가능
+    const holder = SEATS.find((seat) => state.hands[seat].some((c) => c.id === MAHJONG))!;
+    expect(state.phase).toBe('PLAY');
     for (const viewer of SEATS) {
       const view = getPlayerView(state, viewer);
-      expect(view.phase).toBe('SMALL_CALL');
-      expect(view.status).toBe('SMALL_DECISION');
+      expect(view.phase).toBe('PLAY');
+      expect(view.status).toBe(viewer === holder ? 'YOUR_LEAD' : 'WAITING');
       expect(view.hand.map((c) => c.id).sort()).toEqual(state.hands[viewer].map((c) => c.id).sort());
       expect(view.received).toHaveLength(3);
       expect(view.received.every((r) => r.card.id !== undefined && r.from !== viewer)).toBe(true);
@@ -90,6 +93,13 @@ describe('getPlayerView — 비공개 정보 필터링', () => {
         expect(view.hand.some((c) => c.id === r.card.id)).toBe(true);
       }
     }
+
+    // 교환 직후 PLAY에서 한 좌석이 스몰티츄를 선언하면 그 좌석만 canCallSmall=false
+    const called = decideSmallCall(state, 0, true);
+    expect(called.phase).toBe('PLAY');
+    expect(getPlayerView(called, 0).legal.canCallSmall).toBe(false);
+    expect(getPlayerView(called, 0).smallCalls[0]).toBe(true);
+    expect(getPlayerView(called, 1).legal.canCallSmall).toBe(true);
   });
 });
 
@@ -195,7 +205,6 @@ describe('getPlayerView — 복사본 반환(뷰 조작이 상태에 영향 없�
       toPrevious: hand[2]!.id,
     }));
     for (const seat of SEATS) state = submitExchange(state, seat, picks[seat]!);
-    for (const seat of SEATS) state = decideSmallCall(state, seat, false);
     expect(state.phase).toBe('PLAY');
 
     const before = JSON.stringify(state);

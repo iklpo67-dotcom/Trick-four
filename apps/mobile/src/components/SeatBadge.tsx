@@ -3,6 +3,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import type { Seat } from '@trickfour/game-engine';
 
 import { colors, font, radius, spacing } from '../theme';
+import { CALL_VISUAL } from '../utils/calls';
 
 export interface SeatBadgeProps {
   seat: Seat;
@@ -14,6 +15,7 @@ export interface SeatBadgeProps {
   connected?: boolean;
   botControlled?: boolean;
   abandoned?: boolean;
+  /** 선언한 콜 — GRAND(라지티츄) / SMALL(스몰티츄) */
   call?: 'GRAND' | 'SMALL' | null;
   /** 카드를 다 내고 아웃함 */
   finished?: boolean;
@@ -28,7 +30,7 @@ const RELATION_LABEL: Record<SeatBadgeProps['relation'], string> = {
   opponent: '상대',
 };
 
-/** 좌석 배지 — 이름 · 관계(나/팀원/상대) · 남은 카드 수 · 콜/연결/봇 대리 상태 */
+/** 좌석 배지 — 이름 · 관계(나/팀원/상대) · 남은 카드 수 · 콜 선언(라지티츄/스몰티츄)/연결/봇 대리 상태 */
 export function SeatBadge({
   seat,
   nickname,
@@ -49,10 +51,10 @@ export function SeatBadge({
   const surface =
     relation === 'self' ? colors.selfSurface : relation === 'partner' ? colors.allySurface : colors.rivalSurface;
 
+  const callVisual = call ? CALL_VISUAL[call] : null;
+
   const badges: { text: string; color: string; bg: string }[] = [];
   if (isTurn) badges.push({ text: '차례', color: '#06231A', bg: colors.accent });
-  if (call === 'GRAND') badges.push({ text: '그랜드', color: '#2A1E05', bg: colors.gold });
-  if (call === 'SMALL') badges.push({ text: '스몰', color: '#06231A', bg: colors.info });
   if (isBot) badges.push({ text: 'AI', color: colors.text, bg: colors.surfaceHigh });
   if (botControlled && !isBot) badges.push({ text: '봇 대리', color: '#2A1505', bg: colors.warning });
   if (!connected && !isBot) badges.push({ text: '연결 끊김', color: colors.text, bg: colors.danger });
@@ -60,10 +62,18 @@ export function SeatBadge({
   if (finished) badges.push({ text: '아웃', color: '#06231A', bg: colors.accentSoft });
   if (isDealer) badges.push({ text: '딜러', color: colors.textMuted, bg: colors.surfaceHigh });
 
+  const accessibilityBits = [
+    `좌석 ${seat + 1}`,
+    `${RELATION_LABEL[relation]} ${nickname}`,
+    `남은 카드 ${handCount}장`,
+    ...(callVisual ? [`${callVisual.label} 선언`] : []),
+    ...badges.map((b) => b.text),
+  ];
+
   return (
     <View
       accessible
-      accessibilityLabel={`좌석 ${seat + 1}, ${RELATION_LABEL[relation]} ${nickname}, 남은 카드 ${handCount}장${badges.length > 0 ? `, ${badges.map((b) => b.text).join(', ')}` : ''}`}
+      accessibilityLabel={accessibilityBits.join(', ')}
       style={[
         styles.base,
         compact && styles.compact,
@@ -72,8 +82,40 @@ export function SeatBadge({
           backgroundColor: isTurn ? colors.surfaceHigh : surface,
           borderWidth: isTurn ? 2 : 1,
         },
+        // 콜 선언은 차례 표시보다 우선해 테두리·배경·글로우로 강하게 강조한다
+        callVisual && {
+          borderColor: callVisual.border,
+          backgroundColor: callVisual.surface,
+          borderWidth: 3,
+          shadowColor: callVisual.glow,
+          shadowOpacity: 0.9,
+          shadowRadius: 10,
+          shadowOffset: { width: 0, height: 0 },
+          elevation: 8,
+        },
+        callVisual && compact && styles.compactCalled,
       ]}
     >
+      {callVisual ? (
+        <View
+          style={[
+            styles.callBanner,
+            compact && styles.callBannerCompact,
+            { backgroundColor: callVisual.badgeBg, borderColor: callVisual.glow },
+          ]}
+        >
+          <Text
+            style={[
+              styles.callBannerText,
+              compact && styles.callBannerTextCompact,
+              { color: callVisual.badgeText },
+            ]}
+            numberOfLines={1}
+          >
+            {callVisual.badge}
+          </Text>
+        </View>
+      ) : null}
       <View style={[styles.headRow, compact && styles.headRowCompact]}>
         <View style={[styles.relationPill, { backgroundColor: accent }]}>
           <Text style={styles.relationText}>{RELATION_LABEL[relation]}</Text>
@@ -117,12 +159,38 @@ const styles = StyleSheet.create({
     gap: 4,
   },
   compact: {
-    width: 78,
-    minWidth: 78,
-    maxWidth: 78,
+    width: 84,
+    minWidth: 84,
+    maxWidth: 84,
     paddingHorizontal: spacing.xs + 1,
     paddingVertical: spacing.sm,
     alignItems: 'center',
+  },
+  compactCalled: {
+    paddingHorizontal: 2,
+  },
+  callBanner: {
+    alignSelf: 'stretch',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radius.md,
+    borderWidth: 2,
+    paddingHorizontal: spacing.xs + 2,
+    paddingVertical: 3,
+  },
+  callBannerCompact: {
+    paddingHorizontal: 1,
+    paddingVertical: 2,
+    borderRadius: radius.sm,
+  },
+  callBannerText: {
+    fontSize: font.sm,
+    fontWeight: '900',
+    letterSpacing: 0.2,
+  },
+  callBannerTextCompact: {
+    fontSize: 10,
+    letterSpacing: -0.2,
   },
   headRow: {
     flexDirection: 'row',

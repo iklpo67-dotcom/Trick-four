@@ -80,7 +80,9 @@ import {
 import { TrickFourSocket, type SocketStatus } from '../net/socket';
 import { createDefaultStorage } from '../net/storage';
 import { STORAGE_KEYS, loadJson, saveJson, type StorageAdapter } from '../net/storageCore';
+import { callNoticeText, newlyDeclaredCalls } from '../utils/calls';
 import { isValidInviteCode, newRequestId, normalizeInviteCode } from '../utils/codes';
+import { seatRelationLabel } from '../utils/format';
 import {
   applyLocalNotice,
   applyServerMessage,
@@ -326,6 +328,10 @@ export class AppController {
     const before = this.store.getState();
     const next = applyServerMessage(before, message);
     if (next !== before) this.store.setState(next);
+
+    if (message.type === 'state') {
+      this.announceCallDeclarations(before.match?.view ?? null, next.match?.view ?? null);
+    }
 
     if (next.profile !== before.profile && this.storage) {
       void saveJson(this.storage, STORAGE_KEYS.profile, next.profile);
@@ -573,6 +579,7 @@ export class AppController {
   private syncOfflineState(): void {
     const offline = this.offline;
     if (!offline) return;
+    const previousView = this.store.getState().match?.view ?? null;
     const view = offline.view;
     const needsHuman = offline.needsHumanAction();
     let timer: TimerState | null = null;
@@ -604,6 +611,22 @@ export class AppController {
     };
     const finalize: FinalizeState | null = view.phase === 'MATCH_END' ? offlineFinalizeFromView(view, offline.id) : null;
     this.store.setState({ match, timer, finalize, bombWindow: null });
+    this.announceCallDeclarations(previousView, view);
+  }
+
+  /**
+   * 새로 라지티츄/스몰티츄를 선언한 플레이어가 있으면 즉시 토스트로 알린다.
+   * (이전 뷰와 같은 라운드일 때만 — 재접속·합류 직후의 기존 선언은 알리지 않는다)
+   */
+  private announceCallDeclarations(previous: PlayerView | null, next: PlayerView | null): void {
+    const declared = newlyDeclaredCalls(previous, next);
+    if (!next || declared.length === 0) return;
+    const seats = this.store.getState().match?.seats ?? [];
+    const nameOf = (seat: Seat): string => seats.find((info) => info.seat === seat)?.nickname ?? `플레이어 ${seat + 1}`;
+    const relationOf = (seat: Seat): string => seatRelationLabel(next.you, seat);
+    // 한 번의 갱신에 여러 명이 선언했으면 한 줄로 합쳐 알린다.
+    const text = declared.map((entry) => callNoticeText(entry, next.you, nameOf, relationOf)).join(' / ');
+    this.showNotice(text, 'success');
   }
 
   private scheduleOfflineBots(extraDelayMs = 0): void {

@@ -12,8 +12,8 @@
  *  - 즉시 라운드 종료, 카드 점수는 계산하지 않고 승리 팀에 200점 고정.
  *
  * 콜 보너스(카드 점수와 별개로 가감):
- *  - 그랜드 콜: 첫 아웃이면 +200, 아니면 -200
- *  - 스몰 콜: 첫 아웃이면 +100, 아니면 -100
+ *  - 라지티츄(그랜드 콜): 첫 아웃이면 +200, 아니면 -200
+ *  - 스몰티츄(스몰 콜): 첫 아웃이면 +100, 아니면 -100
  */
 
 import { type Card, cardsPoints } from './cards.js';
@@ -116,7 +116,7 @@ export function calculateRoundScore(input: RoundScoreInput): RoundScoreResult {
   const callEvents: CallEvent[] = [];
   for (const seat of SEATS) {
     const grand = grandCalls[seat] === true;
-    const small = !grand && smallCalls[seat] === true; // 그랜드 콜을 한 플레이어는 스몰 콜을 따로 적용하지 않는다
+    const small = !grand && smallCalls[seat] === true; // 라지티츄를 한 플레이어는 스몰티츄를 따로 적용하지 않는다
     if (!grand && !small) continue;
     const kind: CallKind = grand ? 'GRAND' : 'SMALL';
     const success = seat === firstOutSeat;

@@ -65,7 +65,7 @@ describe('뷰 기반 합법 수 힌트 (getViewLegalPlays)', () => {
 
   it('findMatchingPlay는 선택 카드 순서와 무관하게 일치하는 합법 수를 찾는다', () => {
     const match = new OfflineMatch({ seed: 8 });
-    // EXCHANGE → SMALL_CALL → PLAY로 보낸 뒤 사람 차례까지 진행
+    // EXCHANGE → 바로 PLAY로 보낸 뒤 사람 차례까지 진행
     match.advanceBots();
     match.applyHumanAction({ type: 'decideGrandCall', call: false });
     match.advanceBots();
@@ -75,7 +75,6 @@ describe('뷰 기반 합법 수 힌트 (getViewLegalPlays)', () => {
       pick: { toNext: hand[0]!.id, toPartner: hand[1]!.id, toPrevious: hand[2]!.id },
     });
     match.advanceBots();
-    match.applyHumanAction({ type: 'decideSmallCall', call: false });
     let guard = 0;
     while (match.view.phase === 'PLAY' && match.view.turnSeat !== 0 && guard < 100) {
       guard += 1;

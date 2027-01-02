@@ -258,12 +258,12 @@ describe('앱 내 룰 요약 (클라이밍 카드게임 경험자용)', () => {
     '\n',
   );
 
-  it('그랜드/스몰 콜 조건과 점수(+200/−200, +100/−100)', () => {
-    expect(allText).toContain('그랜드 콜');
+  it('라지티츄/스몰티츄 콜 조건과 점수(+200/−200, +100/−100)', () => {
+    expect(allText).toContain('라지티츄');
     expect(allText).toContain('8장');
     expect(allText).toContain('+200');
     expect(allText).toContain('−200');
-    expect(allText).toContain('스몰 콜');
+    expect(allText).toContain('스몰티츄');
     expect(allText).toContain('14장');
     expect(allText).toContain('+100');
     expect(allText).toContain('−100');
