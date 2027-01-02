@@ -21,7 +21,7 @@
       var f = document.getElementById('frame');
       f.width = w;
       f.height = h;
-      f.src = src;
+      f.src = src + (src.indexOf("?") >= 0 ? "&" : "?") + "cb=" + Date.now();
       document.getElementById('label').textContent = 'mobile frame ' + w + ' x ' + h;
       document.title = '트릭포 프레임 ' + w + 'x' + h;
     </script>
