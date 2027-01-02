@@ -92,7 +92,9 @@ export function ExchangeBoard({
 
   return (
     <View style={styles.board}>
-      <View style={styles.topRow}>{renderSlot(TOP)}</View>
+      <View style={styles.topRow}>
+        <View style={styles.topSlotWrap}>{renderSlot(TOP)}</View>
+      </View>
       <View style={styles.midRow}>
         {renderSlot(LEFT)}
         <View style={styles.center}>
@@ -111,6 +113,11 @@ const styles = StyleSheet.create({
   topRow: {
     flexDirection: 'row',
     justifyContent: 'center',
+  },
+  topSlotWrap: {
+    flex: 1,
+    maxWidth: 190,
+    flexDirection: 'row',
   },
   midRow: {
     flexDirection: 'row',

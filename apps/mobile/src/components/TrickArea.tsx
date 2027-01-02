@@ -62,13 +62,17 @@ export function inferPassedSeats(view: PlayerView): Seat[] {
   return passers;
 }
 
-/** 현재 트릭에서 가장 위에 놓인(최신) 패 안에서 카드 장수에 맞는 큰 카드 너비 계산 */
-function featuredCardWidth(cardCount: number, stageWidth: number): number {
+/** 현재 트릭에서 가장 위에 놓인(최신) 패 안에서 카드 장수·화면 폭에 맞는 큰 카드 너비 계산 */
+export function featuredCardWidth(cardCount: number, stageWidth: number, maxWidth = 104): number {
   const gap = 5;
-  if (cardCount <= 1) return Math.min(82, Math.max(56, stageWidth - 16));
-  const perRow = cardCount <= 2 ? cardCount : cardCount <= 4 ? cardCount : cardCount <= 6 ? 3 : 4;
+  const cap = Math.max(56, maxWidth);
+  if (cardCount <= 1) return Math.min(cap, Math.max(56, stageWidth - 16));
+  // 한 줄에 다 들어가면(카드가 44px 이상) 한 줄로 크게, 아니면 두 줄로 나눠 최대한 크게
+  const oneRow = Math.floor((stageWidth - gap * (cardCount - 1)) / cardCount);
+  if (oneRow >= 44) return Math.max(34, Math.min(cap, oneRow));
+  const perRow = Math.ceil(cardCount / 2);
   const fit = Math.floor((stageWidth - gap * (perRow - 1)) / perRow);
-  return Math.max(34, Math.min(82, fit));
+  return Math.max(34, Math.min(cap, fit));
 }
 
 /**
@@ -126,6 +130,7 @@ export function TrickArea({ view, names, bombDeadlineEpochMs = null }: TrickArea
   const safeScreenWidth = screenWidth > 0 ? screenWidth : 390;
   // 좌우 좌석 배지(각 78px)와 여백을 뺀 중앙 트릭 영역의 대략적인 실제 폭
   const stageWidth = Math.max(150, Math.min(560, safeScreenWidth - 190));
+  const featuredMaxWidth = safeScreenWidth < 500 ? 82 : 104;
 
   const bombRemainingMs = bombDeadlineEpochMs !== null ? bombDeadlineEpochMs - now : 0;
   const showBomb = bombRemainingMs > 0;
@@ -138,7 +143,7 @@ export function TrickArea({ view, names, bombDeadlineEpochMs = null }: TrickArea
   const passers = inferPassedSeats(view);
   const topCount = topPlay ? topPlay.combo.cards.length : 0;
   const topTone = topPlay ? toneFor(view, topPlay.seat) : null;
-  const topCardWidth = topPlay ? featuredCardWidth(topCount, stageWidth) : 0;
+  const topCardWidth = topPlay ? featuredCardWidth(topCount, stageWidth, featuredMaxWidth) : 0;
 
   const recentLastPlay = recentTrick ? (recentTrick.plays[recentTrick.plays.length - 1] ?? null) : null;
   const recentWinnerTone = recentTrick && recentTrick.winnerSeat !== null ? toneFor(view, recentTrick.winnerSeat) : null;

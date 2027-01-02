@@ -144,7 +144,7 @@ export function PlayingCard({
           <Text style={[styles.centerSymbol, { fontSize: m.specialIcon, lineHeight: m.specialIcon * 1.15 }]}>
             {face.symbol}
           </Text>
-          {m.note > 0 && face.note ? (
+          {m.note > 0 && face.note && !(points && m.point > 0) ? (
             <Text numberOfLines={1} style={[styles.note, { fontSize: m.note, color: face.color }]}>
               {face.note}
             </Text>
@@ -193,7 +193,7 @@ export function PlayingCard({
       borderColor,
       borderWidth,
       padding: m.pad,
-      opacity: dimmed ? 0.66 : 1,
+      opacity: dimmed ? 0.78 : 1,
     },
     selected && styles.selected,
     style,

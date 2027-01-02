@@ -95,10 +95,24 @@ export function TableScreen() {
     }
   }, [view?.phase]);
 
-  // 4명 교환이 끝나 SMALL_CALL로 넘어가는 순간, 보낸/받은 카드 결과를 한 번 크게 띄운다.
-  const receivedCount = view?.received.length ?? 0;
+  // 교환 제출 직후(제출 버튼 또는 타임아웃 자동 제출 포함) 내가 보낸 카드를 확보해 둔다.
+  // 카드는 4명 모두 제출하기 전까지 손패에 남아 있으므로 이때 카드 정보를 읽을 수 있다.
   const phase = view?.phase ?? null;
   const roundNumber = view?.roundNumber ?? null;
+  const yourExchangePick = view?.yourExchangePick ?? null;
+  useEffect(() => {
+    if (!view || phase !== 'EXCHANGE' || !yourExchangePick) return;
+    if (exchangeResult && exchangeResult.round === roundNumber) return;
+    const toPrevious = findHandCard(view, yourExchangePick.toPrevious);
+    const toPartner = findHandCard(view, yourExchangePick.toPartner);
+    const toNext = findHandCard(view, yourExchangePick.toNext);
+    if (toPrevious && toPartner && toNext) {
+      setExchangeResult({ round: view.roundNumber, sent: { toPrevious, toPartner, toNext } });
+    }
+  }, [view, phase, roundNumber, yourExchangePick, exchangeResult]);
+
+  // 4명 교환이 끝나 SMALL_CALL로 넘어가는 순간, 보낸/받은 카드 결과를 한 번 크게 띄운다.
+  const receivedCount = view?.received.length ?? 0;
   useEffect(() => {
     if (
       phase === 'SMALL_CALL' &&
