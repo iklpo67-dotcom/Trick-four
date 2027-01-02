@@ -12,6 +12,7 @@ import {
   getViewLegalPlays,
   isExchangeComplete,
   playableCardIds,
+  retainSelectedInHand,
   toggleCardSelection,
 } from '../src/state/legal';
 import { OfflineMatch } from '../src/state/offlineMatch';
@@ -102,6 +103,65 @@ describe('뷰 기반 합법 수 힌트 (getViewLegalPlays)', () => {
     expect(toggleCardSelection([], 'SUN-5')).toEqual(['SUN-5']);
     expect(toggleCardSelection(['SUN-5'], 'MOON-7')).toEqual(['SUN-5', 'MOON-7']);
     expect(toggleCardSelection(['SUN-5', 'MOON-7'], 'SUN-5')).toEqual(['MOON-7']);
+  });
+});
+
+describe('대기 중 카드 미리 선택 유지 (retainSelectedInHand)', () => {
+  it('다른 사람이 패를 내/pass해 상태가 갱신돼도 손패에 남아 있는 선택은 그대로 유지한다', () => {
+    const match = new OfflineMatch({ seed: 2027, targetScore: 1000 });
+    // 사람 차례의 PLAY 뷰까지 진행
+    let guard = 0;
+    while (guard < 500) {
+      guard += 1;
+      if (match.phase === 'PLAY' && match.needsHumanAction()) break;
+      if (match.phase === 'ROUND_END') {
+        expect(match.beginNextRound(900 + guard).ok).toBe(true);
+        continue;
+      }
+      if (match.stepBot()) continue;
+      if (match.needsHumanAction()) {
+        const action = chooseBotAction(match.peekState(), match.you) as ClientAction | null;
+        expect(action).not.toBeNull();
+        expect(match.applyHumanAction(action!).ok).toBe(true);
+        continue;
+      }
+      throw new Error(`stuck: ${match.phase}`);
+    }
+    expect(match.phase).toBe('PLAY');
+
+    const handBefore = match.view.hand;
+    expect(handBefore.length).toBeGreaterThan(1);
+    const picked = [handBefore[0]!.id, handBefore[handBefore.length - 1]!.id];
+
+    // 내가 낼 수 있는 한 조합을 내고, 다음 사람 차례(대기) 뷰가 됐을 때
+    const action = chooseBotAction(match.peekState(), match.you) as ClientAction | null;
+    expect(action).not.toBeNull();
+    expect(match.applyHumanAction(action!).ok).toBe(true);
+    // 봇들이 지나가 내 차례가 다시 돌아올 때까지 미리 골라 둔 선택이 유지되는지
+    let steps = 0;
+    while (steps < 20 && !match.needsHumanAction()) {
+      steps += 1;
+      if (!match.stepBot()) break;
+    }
+    const after = retainSelectedInHand(picked, match.view);
+    // 손패에 아직 남아 있는 선택만 유지된다 (낸 카드는 자동으로 빠진다)
+    for (const id of after) {
+      expect(match.view.hand.some((card) => card.id === id)).toBe(true);
+    }
+    const expected = picked.filter((id) => match.view.hand.some((card) => card.id === id));
+    expect(after).toEqual(expected);
+  });
+
+  it('PLAY 단계가 아니면(콜·교환·라운드 종료) 선택을 모두 비운다', () => {
+    const view = new OfflineMatch({ seed: 7 }).view;
+    expect(view.phase).toBe('GRAND_CALL');
+    const ids = view.hand.slice(0, 2).map((card) => card.id);
+    expect(retainSelectedInHand(ids, view)).toEqual([]);
+    expect(retainSelectedInHand(ids, { ...view, phase: 'EXCHANGE' })).toEqual([]);
+    expect(retainSelectedInHand(ids, { ...view, phase: 'ROUND_END' })).toEqual([]);
+    expect(retainSelectedInHand(ids, { ...view, phase: 'PLAY' })).toEqual(ids);
+    // 손패에 없는 카드 ID는 제거된다
+    expect(retainSelectedInHand([...ids, 'GHOST-CARD'], { ...view, phase: 'PLAY' })).toEqual(ids);
   });
 });
 

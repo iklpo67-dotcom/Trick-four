@@ -193,7 +193,7 @@ export function PlayingCard({
       borderColor,
       borderWidth,
       padding: m.pad,
-      opacity: dimmed ? 0.78 : 1,
+      opacity: dimmed && !selected ? 0.78 : 1,
     },
     selected && styles.selected,
     style,

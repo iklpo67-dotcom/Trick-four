@@ -7,7 +7,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
-import { createMatch, getPlayerView, makeNormalCard, makeSpecialCard } from '@trickfour/game-engine';
+import { createMatch, getPlayerView, makeNormalCard, makeSpecialCard, type PlayerView } from '@trickfour/game-engine';
 
 import { HandFan } from '../src/components/HandFan';
 import { PlayingCard } from '../src/components/PlayingCard';
@@ -73,6 +73,46 @@ describe('HandFan · SeatBadge · TurnTimerBar · ScoreHeader 렌더 스모크',
     expect((html.match(/aria-label="/g) ?? []).length).toBe(view.hand.length);
     expect(html).toContain('선택됨');
     expect(html).toContain('왼쪽');
+  });
+
+  it('WAITING 상태에서도 카드를 미리 고를 수 있고, 미리 선택한 카드는 선명하게(활성) 렌더된다', () => {
+    const base = getPlayerView(createMatch({ seed: 3 }), 0);
+    const waitingView: PlayerView = {
+      ...base,
+      phase: 'PLAY',
+      status: 'WAITING',
+      legal: { ...base.legal, isYourTurn: false, canPass: false },
+    };
+    const first = waitingView.hand[0]!;
+    const html = renderToStaticMarkup(
+      <HandFan
+        view={waitingView}
+        selectedIds={[first.id]}
+        playableIds={new Set()}
+        onCardPress={() => undefined}
+      />,
+    );
+    const buttons = html
+      .split('<button')
+      .slice(1)
+      .map((chunk) => chunk.slice(0, chunk.indexOf('>')));
+    // 대기 중에는 낼 수 있는 카드가 없어도 모든 손패 카드를 눌러 미리 고를 수 있다
+    expect(buttons.length).toBe(waitingView.hand.length);
+    for (const button of buttons) expect(button).not.toContain('disabled');
+    // 미리 고른 카드는 선택됨 표시 + 금색 테두리 + opacity 1 (흐려지지 않음)
+    const selectedButton = buttons.find((button) => button.includes('선택됨'));
+    expect(selectedButton).toBeDefined();
+    expect(selectedButton).toContain('opacity:1');
+    expect(selectedButton).toContain('border-top-width:3px');
+    // 아직 고르지 않은 카드는 opacity 0.78로 덜 밝게 표시된다
+    expect(html).toContain('opacity:0.78');
+
+    // PLAY 단계가 아니면(그랜드 콜 등) 손패 카드는 비활성 상태로 남는다
+    const nonPlay = getPlayerView(createMatch({ seed: 3 }), 0);
+    const locked = renderToStaticMarkup(
+      <HandFan view={nonPlay} selectedIds={[]} playableIds={new Set()} onCardPress={() => undefined} />,
+    );
+    expect(locked).toContain('aria-disabled="true"');
   });
 
   it('SeatBadge는 관계·카드 수·콜·봇 대리·차례 배지를 보여준다', () => {

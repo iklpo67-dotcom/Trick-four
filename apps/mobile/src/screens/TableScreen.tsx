@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-na
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
+  detectCombo,
   nextSeat,
   partnerOf,
   previousSeat,
@@ -37,12 +38,13 @@ import {
   getViewLegalPlays,
   isExchangeComplete,
   playableCardIds,
+  retainSelectedInHand,
   toggleCardSelection,
   type ExchangeSlot,
   type ExchangeSlots,
 } from '../state/legal';
 import { useAppState } from '../state/useAppStore';
-import { colors, comboLabel, font, radius, spacing } from '../theme';
+import { cardFace, colors, comboLabel, font, radius, spacing } from '../theme';
 import { seatRelationLabel, teamRelation } from '../utils/format';
 
 function connectionText(connection: AppState['connection']): string {
@@ -75,12 +77,19 @@ export function TableScreen() {
   const [exchangeResultOpen, setExchangeResultOpen] = useState(false);
   const exchangeShownRoundRef = useRef<number | null>(null);
 
-  // 새 상태 버전이 오면 카드 선택/소원 모달 초기화
+  // 새 상태 버전이 올 때:
+  // - 미리 골라 둔 카드 선택은 유지하되, 손패에 더 이상 없는 카드만 걷어 낸다
+  //   (내가 내서 손패가 줄었거나, 새 라운드·교환으로 손패가 바뀐 경우 자연스럽게 정리된다).
+  // - PLAY 단계가 아니면(라운드/매치 종료·콜·교환 등) 선택을 비운다.
+  // - 소원 모달과 보류 중인 제출은 안전하게 닫는다.
   useEffect(() => {
-    setSelected([]);
+    setSelected((prev) => {
+      const next = view ? retainSelectedInHand(prev, view) : [];
+      return next.length === prev.length ? prev : next;
+    });
     setPendingPlay(null);
     setWishOpen(false);
-  }, [version]);
+  }, [version, view]);
 
   // 교환 단계 진입/이탈 시 슬롯 초기화
   useEffect(() => {
@@ -181,6 +190,13 @@ export function TableScreen() {
   }
 
   const isMyTurn = view.status === 'YOUR_LEAD' || view.status === 'YOUR_TURN';
+  // 대기 중 미리 골라 둔 카드의 조합 미리보기 (내 차례가 오면 matchedPlay가 정식 판정을 맡는다)
+  const selectedCards = selected
+    .map((id) => view.hand.find((card) => card.id === id))
+    .filter((card): card is Card => card !== undefined);
+  const selectedNames = selectedCards.map((card) => cardFace(card).name).join(' · ');
+  const waitingComboResult = !isMyTurn && selectedCards.length > 0 ? detectCombo(selectedCards) : null;
+  const waitingComboLabel = waitingComboResult?.ok ? comboLabel(waitingComboResult.combo.type) : null;
 
   const handleCardPress = (cardId: string) => {
     if (exchangeMode) {
@@ -225,6 +241,7 @@ export function TableScreen() {
       return;
     }
     appController.sendAction({ type: 'playCards', cardIds: matchedPlay.cardIds });
+    setSelected([]);
   };
 
   const handleWishSelect = (rank: number | null) => {
@@ -237,6 +254,7 @@ export function TableScreen() {
       cardIds: play.cardIds,
       ...(rank !== null ? { wish: rank } : {}),
     });
+    setSelected([]);
   };
 
   const opponentSeats = ([0, 1, 2, 3] as Seat[])
@@ -450,7 +468,7 @@ export function TableScreen() {
               <Text style={styles.wishWarn}>🌟 소원 {rankLabel(view.wish.rank)}를 포함해 내야 합니다 (패스 불가)</Text>
             ) : null}
 
-            {selected.length > 0 ? (
+            {selected.length > 0 && isMyTurn ? (
               <Text style={[styles.comboText, matchedPlay === null && { color: colors.dangerSoft }]}>
                 {matchedPlay
                   ? `선택: ${comboLabel(matchedPlay.combo.type)}${matchedPlay.outOfTurnBomb ? ' · 오프턴 폭탄' : ''}${matchedPlay.canDeclareWish ? ' · 참새 → 소원 선택' : ''}`
@@ -458,32 +476,59 @@ export function TableScreen() {
               </Text>
             ) : null}
 
+            {selected.length > 0 && !isMyTurn ? (
+              <View style={styles.preSelectBox}>
+                <View style={styles.flex}>
+                  <Text
+                    style={[styles.preSelectTitle, matchedPlay !== null && { color: colors.accentSoft }]}
+                    numberOfLines={1}
+                  >
+                    {matchedPlay
+                      ? `💥 선택: ${comboLabel(matchedPlay.combo.type)} · 오프턴 폭탄`
+                      : `✋ 미리 선택 ${selected.length}장${waitingComboLabel ? ` · ${waitingComboLabel}` : ''}`}
+                  </Text>
+                  <Text style={styles.preSelectNames} numberOfLines={1}>
+                    {selectedNames} · 내 차례에 그대로 낼 수 있어요
+                  </Text>
+                </View>
+                <Button label="선택 해제" variant="ghost" small onPress={() => setSelected([])} />
+              </View>
+            ) : null}
+
+            {!isMyTurn && selected.length === 0 ? (
+              <Text style={styles.hintText}>💡 기다리는 동안 카드를 미리 골라 둘 수 있어요.</Text>
+            ) : null}
+
             {!isMyTurn && canBomb && !matchedPlay ? (
               <Text style={styles.hintText}>💥 오프턴 폭탄: 현재 트릭을 이기는 폭탄을 고르면 끼어들 수 있어요.</Text>
             ) : null}
 
-            <View style={styles.actionRow}>
-              <Button
-                label="선택 해제"
-                variant="ghost"
-                small
-                disabled={selected.length === 0}
-                onPress={() => setSelected([])}
-              />
-              <View style={styles.flex} />
-              {isMyTurn && view.legal.canPass ? (
-                <Button label="패스" variant="secondary" small onPress={handlePass} style={styles.actionBtn} />
-              ) : null}
-              {matchedPlay ? (
-                <Button
-                  label={matchedPlay.outOfTurnBomb ? '폭탄!' : '내기'}
-                  variant={matchedPlay.outOfTurnBomb ? 'danger' : 'gold'}
-                  small
-                  onPress={handleSubmitPlay}
-                  style={styles.actionBtn}
-                />
-              ) : null}
-            </View>
+            {isMyTurn || matchedPlay ? (
+              <View style={styles.actionRow}>
+                {isMyTurn ? (
+                  <Button
+                    label="선택 해제"
+                    variant="ghost"
+                    small
+                    disabled={selected.length === 0}
+                    onPress={() => setSelected([])}
+                  />
+                ) : null}
+                <View style={styles.flex} />
+                {isMyTurn && view.legal.canPass ? (
+                  <Button label="패스" variant="secondary" small onPress={handlePass} style={styles.actionBtn} />
+                ) : null}
+                {matchedPlay ? (
+                  <Button
+                    label={matchedPlay.outOfTurnBomb ? '폭탄!' : '내기'}
+                    variant={matchedPlay.outOfTurnBomb ? 'danger' : 'gold'}
+                    small
+                    onPress={handleSubmitPlay}
+                    style={styles.actionBtn}
+                  />
+                ) : null}
+              </View>
+            ) : null}
 
             {exchangeSummaryReady ? (
               <Pressable
@@ -604,7 +649,7 @@ export function TableScreen() {
       <ModalSheet
         visible={view.phase === 'ROUND_END'}
         title={`라운드 ${view.roundNumber} 종료`}
-        subtitle={roundResult?.doubleVictory ? '더블 승리! 같은 팀이 1·2등으로 아웃 — 200점 고정' : '점수 정산이 끝났습니다'}
+        subtitle={roundResult?.doubleVictory ? '더블 승리! 같은 팀 1·2등 (카드 200점 고정 · 콜 보너스 별도)' : '점수 정산이 끝났습니다'}
         footer={
           <>
             <Button label="홈으로" variant="ghost" small onPress={() => appController.leaveRoom()} />
@@ -972,6 +1017,27 @@ const styles = StyleSheet.create({
     fontSize: font.xs,
     fontWeight: '900',
     textAlign: 'center',
+  },
+  preSelectBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    backgroundColor: colors.surfaceAlt,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 3,
+  },
+  preSelectTitle: {
+    color: colors.goldSoft,
+    fontSize: font.xs,
+    fontWeight: '900',
+  },
+  preSelectNames: {
+    color: colors.textMuted,
+    fontSize: font.xxs,
+    fontWeight: '700',
   },
   hintText: {
     color: colors.textDim,

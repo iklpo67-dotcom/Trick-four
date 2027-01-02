@@ -63,6 +63,23 @@ export function toggleCardSelection(selectedIds: readonly string[], cardId: stri
   return [...selectedIds, cardId];
 }
 
+/**
+ * 새 상태가 왔을 때 유지할 카드 선택을 계산한다.
+ * - PLAY 단계에서는 내 손패에 아직 있는 카드만 남긴다
+ *   (내가 내서 손패가 줄었거나 새 라운드·교환으로 손패가 바뀐 카드는 자연스럽게 정리된다).
+ * - PLAY 단계가 아니면(라운드/매치 종료·콜·교환 등) 선택을 모두 비운다.
+ *
+ * 다른 사람이 패를 내거나 패스해 상태가 갱신돼도 내가 미리 골라 둔 선택이 유지되도록 하는 데 쓴다.
+ */
+export function retainSelectedInHand(
+  selectedIds: readonly string[],
+  view: Pick<PlayerView, 'phase' | 'hand'>,
+): string[] {
+  if (view.phase !== 'PLAY') return [];
+  const handIds = new Set(view.hand.map((card) => card.id));
+  return selectedIds.filter((id) => handIds.has(id));
+}
+
 export type ExchangeSlot = 'toNext' | 'toPartner' | 'toPrevious';
 
 export type ExchangeSlots = Record<ExchangeSlot, string | null>;

@@ -78,7 +78,11 @@ export function HandFan({
     );
   }
 
-  const canInteract = exchangeMode || playableIds.size > 0;
+  // PLAY 단계에서 다른 사람 차례(WAITING)일 때도 카드를 미리 골라 둘 수 있다.
+  // (실제 제출은 내 차례가 됐을 때만 가능) — 선택 자체는 언제든 토글된다.
+  const canPreSelect =
+    !disabled && view.phase === 'PLAY' && view.status === 'WAITING' && view.hand.length > 0;
+  const canInteract = exchangeMode || playableIds.size > 0 || canPreSelect;
   const layout = computeHandLayout(view.hand.length, availableWidth);
   const rows: Card[][] = [];
   for (let i = 0; i < view.hand.length; i += layout.columns) {
@@ -100,7 +104,7 @@ export function HandFan({
                   width={layout.cardWidth}
                   selected={selected}
                   playable={playable && !selected}
-                  dimmed={!exchangeMode && !playable}
+                  dimmed={!exchangeMode && !playable && !selected}
                   onPress={() => onCardPress(card.id)}
                   disabled={disabled || (!canInteract && !selected)}
                 />
